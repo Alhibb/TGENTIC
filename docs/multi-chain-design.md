@@ -110,6 +110,20 @@ the Base gate is a separate process with its own verifier set, never a
 ### Status
 
 Script and network config (`baseMainnet` in `hardhat.config.js`) are in
-the tree; `deployments/8453-private.json` is written only by a real deploy
-— the roadmap check stays pending until gas + key decisions land, which is
+the tree and the script was dry-run end-to-end on a local fork — 4
+contracts, all write-once wiring verified in-script.
+`deployments/8453-private.json` is written only by a real deploy — the
+roadmap check stays pending until gas + key decisions land, which is
 the honest state of the world.
+
+### Execute (the only remaining step)
+
+1. Fund the deployer `0x5e287bdcef1cE5855864F1a251C8a3853bfC6982` with
+   ~0.0005 ETH on Base (bridge or CEX withdrawal — Base gas is a fraction
+   of a cent per call; the buffer covers the full 4-contract stack).
+2. `npx hardhat run scripts/deploy-base-mainnet.js --network baseMainnet`
+   — the script aborts on any chain ≠ 8453, verifies every wire on-chain,
+   and writes `deployments/8453-private.json`.
+3. Optional: set `BASESCAN_API_KEY` for contract verification.
+4. Point a second gate process at the printed env line — the Base gate
+   is a separate instance with its own verifier set.

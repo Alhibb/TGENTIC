@@ -136,3 +136,56 @@ The reference test battery (see `test/policy.js` and `test/gate.js`):
 ## Copyright
 
 Copyright and related rights waived via [CC0](../LICENSE).
+
+---
+
+## Appendix — submission package
+
+This section is not part of the EIP text. It is the execution checklist
+for `10.3b`: the draft is submission-ready; what remains is the
+submission itself and recording the link below.
+
+**Submission:** _pending_
+
+### Step 1 — Ethereum Magicians thread
+
+Post to `ethereum-magicians.org` in category **EIPs → Draft EIPs**.
+Title: `ERC: Payment-Attested Agent Reputation Receipts`.
+Body (ready to paste):
+
+> A receipt primitive binding a settled payment and a payer rating to
+> an on-chain record, attested by a verifier quorum.
+>
+> Today, agent reputation is either self-reported or platform-locked.
+> We propose receipts: an agent's score is the aggregation of records
+> where each record required (a) a real, chain-verified payment and
+> (b) a payer rating inside the attestation digest — nothing can be
+> asserted that the money didn't back.
+>
+> The spec covers the receipt fields, an EIP-191 quorum digest over
+> chain-computed values, a sealed-commitment sibling (commitment +
+> nullifier instead of payer, for payers who want privacy without
+> weakening verification), and the verification algorithm any third
+> party can run.
+>
+> Reference implementation live on Robinhood Chain (4663):
+> github.com/Tgentic/TGENTIC — full draft in
+> docs/eip-draft-receipts.md. Feedback welcome on the quorum-threshold
+> shape and whether the sealed variant belongs in the same ERC or a
+> companion.
+
+After posting, paste the thread URL into `discussions-to:` in the
+preamble and into **Submission** above.
+
+### Step 2 — ethereum/EIPs PR
+
+Wait ~1–2 weeks for thread feedback, then:
+
+1. Fork `ethereum/EIPs`, copy this document's body into
+   `EIPS/eip-<assigned>.md` (editors assign the number; keep
+   `eip: <to-be-assigned>` until asked).
+2. Preamble fixes required by eipw: `author` in `Name (@handle)` form
+   (already), `discussions-to` pointing at the Magicians thread.
+3. Run `eipw` locally if available; CI will lint regardless.
+4. PR title: `Add EIP-<n>: Payment-Attested Agent Reputation Receipts`.
+5. Record the PR URL in **Submission** above.

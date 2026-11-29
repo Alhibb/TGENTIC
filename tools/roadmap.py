@@ -259,7 +259,7 @@ TASKS = [
         "title": "EIP submitted — the external step",
         "what": "draft → real submission: Ethereum Magicians thread or EIPS PR. Done when the submission link is recorded in the doc itself — self-reported status is not proof.",
         "files": ["docs/eip-draft-receipts.md"],
-        "check": {"kind": "grep", "file": "docs/eip-draft-receipts.md", "pattern": "ethereum-magicians|github.com/ethereum/EIPs/pull|eips.ethereum.org/EIPS/eip-[0-9]"},
+        "check": {"kind": "grep", "file": "docs/eip-draft-receipts.md", "pattern": "ethereum-magicians\\.org/t/|github\\.com/ethereum/EIPs/pull/[0-9]|eips\\.ethereum\\.org/EIPS/eip-[0-9]"},
         "accept": "the draft lives in a public review venue, linked",
     },
     {
