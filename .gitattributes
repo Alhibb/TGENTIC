@@ -1,0 +1,4 @@
+# Never publish: private receipt preimages (salt + nullifier preimage would
+# deanonymize the payer). git archive omits export-ignore paths, and
+# tools/sync-public.sh mirrors via archive — these never reach the public repo.
+deployments/first-private-receipt*.json export-ignore

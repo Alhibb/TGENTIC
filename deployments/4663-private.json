@@ -2,8 +2,8 @@
   "chainId": 4663,
   "line": "step8-private",
   "rpc": "https://rpc.mainnet.chain.robinhood.com",
-  "privateReceipts": "0xa5cdFAF12B9F4bAf7801f66aC2a8aCA032f28689",
-  "privatePolicy": "0x280eb13a842d9A0a1c34a84c17Ed4Ca67C4eAC47",
+  "privateReceipts": "0x92854022E24d238160e350F096a48114af198432",
+  "privatePolicy": "0x63ea3630A269d86a5Ab191bEa9c7fb2932B1C852",
   "publicReceipts": "0x23537F09062134e6cfD8FF8D0a49b263D93bdB27",
   "verifiers": [
     "0xDac0E38a0Da3F8Acae12402D35CA203C7342FB2C",
@@ -13,11 +13,9 @@
   "threshold": 2,
   "deployer": "0x5e287bdcef1cE5855864F1a251C8a3853bfC6982",
   "deployTxs": {
-    "privateReceipts": "0x110088627dc8cdc5c3854a3bbe5a779d6fbd7bb725ea8d6b0b7afdc124f33ab4",
-    "policy": "0x88808cc44415089ee1bfb29fd1115338a566f0d5bfe7ff040012288112289a9e",
-    "wireReceipts": "0x287fe6274a5883dcbf02b8713839b4bd53a32437d9cc3f3c790bf44b00d21be1",
-    "wirePolicy": "0xd86d9e4f253c9181b1c18f05a8390428607e6689277c112e6ebd69e5ed633ee5"
-  },
-  "supersedes": "deployments/4663-private-v3.json",
-  "migration": "v3 (0x37C3\u2026/0x40FD\u2026) had the pre-M1 slash path (replayable digest, unsigned reason, no private wipe). Deployed bytecode is immutable so v3 stays on-chain abandoned; the sealed receipt was re-minted into v4 leaf #1 with the same txHash/payer signature."
+    "privateReceipts": "0x4b76cf5ad2f1c279bb939a29d365b0ab69773480305dde46a72c2b03cee66de5",
+    "policy": "0x3540e20d5d66dcd257bdb3015342700a3a907a2bcf1208bc2efbbced5e75fe91",
+    "wireReceipts": "0xace2696840446d13e1aad8915c45082a6de007eca17714a882f89e1e8727a718",
+    "wirePolicy": "0x4aaa60413a6bae8d744b91630404449830e3cba2d63d169e23c529152cfb72d4"
+  }
 }
