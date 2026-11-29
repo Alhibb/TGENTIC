@@ -12,12 +12,14 @@ python3 tools/roadmap.py --full   # include slow checks (hardhat test, unittest)
 The task list is embedded in `tools/roadmap.py` (single source of truth
 for the checks); this doc carries the design rationale behind them.
 
-**Done so far:** the M1 slash-hardening prerequisite — `submitSlash` now
-binds `keccak256(reason)` into the digest, `slashNonce` makes each signed
-decision single-use, and `submitSlash` wipes the private layer too.
-Deployed on the v4 private layer (`PrivateReceipts
-0xa5cdFAF12B9F4bAf7801f66aC2a8aCA032f28689` / `Policy
-0x280eb13a842d9A0a1c34a84c17Ed4Ca67C4eAC47`).
+**Done so far:** the M1 slash-hardening prerequisite (`submitSlash` binds
+`keccak256(reason)` into the digest, `slashNonce` makes each signed
+decision single-use, the private layer is wiped too — deployed on the v4
+private layer at `PrivateReceipts 0xa5cdFAF12B9F4bAf7801f66aC2a8aCA032f28689`
+/ `Policy 0x280eb13a842d9A0a1c34a84c17Ed4Ca67C4eAC47`), and the
+two-phase dispute flow itself (`proposeSlash → 72h window →
+finalizeSlash`, `openDispute` agent-only, `resolveDispute` m-of-n —
+in the tree, awaiting the next Policy deploy).
 
 ---
 

@@ -42,6 +42,8 @@ library LibECDSA {
 contract Policy {
     bytes32 private constant DOMAIN = keccak256("TGENTIC-Policy-v2");
 
+    uint256 public constant DISPUTE_WINDOW = 72 hours; // Step 9: a slash is contestable for this long
+
     Receipts public immutable receipts;
     IPrivateReceipts public privateReceipts; // optional sibling — wired once below
     address private immutable deployer; // only for the one-time privateReceipts wiring
@@ -49,14 +51,35 @@ contract Policy {
     address[] public verifiers; // n
     mapping(address => bool) public isVerifier;
     uint256 public rotationNonce; // replay guard for rotations
-    uint256 public slashNonce; // replay guard for slashes — every signed slash is single-use
+    uint256 public slashNonce; // replay guard for slashes and proposals — every signed decision is single-use
+
+    /// Step 9: a slash the accused can contest. Pending = inside the evidence
+    /// window; Disputed = the agent opened a defense; Resolved = the quorum
+    /// upheld it and it may be finalized immediately; Cancelled = thrown out;
+    /// Executed = the slash landed.
+    enum SlashState { Pending, Disputed, Resolved, Cancelled, Executed }
+    struct SlashProposal {
+        address agent;
+        uint256 amount;
+        bytes32 reasonHash;    // keccak256(bytes(reason)) — what the quorum signed
+        bytes32 evidenceHash;  // the accusation's evidence
+        bytes32 disputeEvidence; // the accused's defense, set by openDispute
+        uint64 proposedAt;
+        SlashState state;
+    }
+    SlashProposal[] public proposals;
 
     event TallySubmitted(address indexed agent, address indexed payer, bytes32 indexed txHash, uint256 amount, uint8 rating, address submitter);
     event PrivateTallySubmitted(address indexed agent, bytes32 indexed commitment, bytes32 nullifier, uint256 amount, uint8 rating, address submitter);
+    event SlashProposed(uint256 indexed proposalId, address indexed agent, uint256 amount, bytes32 evidenceHash, uint64 executeAfter);
+    event DisputeOpened(uint256 indexed proposalId, bytes32 indexed disputeEvidence);
+    event DisputeResolved(uint256 indexed proposalId, bool upheld, bytes32 indexed rationaleHash);
     event SlashSubmitted(address indexed agent, uint256 amount, bytes32 indexed evidenceHash, string reason, address submitter);
     event Rotated(address[] verifiers, uint256 threshold, uint256 indexed nonce);
 
     error BadInput();
+    error BadProposalState();
+    error NotAgent();
     error NotEnoughSigners(uint256 have, uint256 need);
     error DuplicateSigner();
     error NotVerifier(address signer);
@@ -109,6 +132,64 @@ contract Policy {
         emit SlashSubmitted(agent, amount, evidenceHash, reason, msg.sender);
     }
 
+    /// Step 9 due process: propose a slash instead of executing it. The
+    /// proposal records everything the quorum signed; execution is gated
+    /// behind the evidence window rather than undone afterwards — a burned
+    /// bond cannot un-burn. slashNonce makes each signed proposal single-use.
+    function proposeSlash(address agent, uint256 amount, string calldata reason, bytes32 evidenceHash, bytes[] calldata sigs) external returns (uint256 proposalId) {
+        _check(proposalDigest(agent, amount, keccak256(bytes(reason)), evidenceHash), sigs);
+        slashNonce++;
+        proposalId = proposals.length;
+        proposals.push(SlashProposal({
+            agent: agent,
+            amount: amount,
+            reasonHash: keccak256(bytes(reason)),
+            evidenceHash: evidenceHash,
+            disputeEvidence: bytes32(0),
+            proposedAt: uint64(block.timestamp),
+            state: SlashState.Pending
+        }));
+        emit SlashProposed(proposalId, agent, amount, evidenceHash, uint64(block.timestamp) + uint64(DISPUTE_WINDOW));
+    }
+
+    /// The accused opens a dispute — msg.sender must be the agent itself; a
+    /// defense signed by the accused is the point. Once the window closes the
+    /// proposal can no longer be contested.
+    function openDispute(uint256 proposalId, bytes32 disputeEvidence) external {
+        SlashProposal storage p = proposals[proposalId];
+        if (msg.sender != p.agent) revert NotAgent();
+        if (p.state != SlashState.Pending || block.timestamp >= p.proposedAt + DISPUTE_WINDOW) revert BadProposalState();
+        p.disputeEvidence = disputeEvidence;
+        p.state = SlashState.Disputed;
+        emit DisputeOpened(proposalId, disputeEvidence);
+    }
+
+    /// The quorum reviews the defense and rules. The decision digest binds the
+    /// proposal, the verdict and the published rationale — no re-verdicts.
+    /// Replay is impossible: the proposal leaves Disputed exactly once.
+    function resolveDispute(uint256 proposalId, bool uphold, bytes32 rationaleHash, bytes[] calldata sigs) external {
+        _check(resolutionDigest(proposalId, uphold, rationaleHash), sigs);
+        SlashProposal storage p = proposals[proposalId];
+        if (p.state != SlashState.Disputed) revert BadProposalState();
+        p.state = uphold ? SlashState.Resolved : SlashState.Cancelled;
+        emit DisputeResolved(proposalId, uphold, rationaleHash);
+    }
+
+    /// Permissionless execution once the proposal is uncontested and past the
+    /// window, or upheld after a dispute. `reason` must hash to what the
+    /// quorum signed — the recorded accusation is the one that lands.
+    function finalizeSlash(uint256 proposalId, string calldata reason) external {
+        SlashProposal storage p = proposals[proposalId];
+        if (keccak256(bytes(reason)) != p.reasonHash) revert BadInput();
+        bool windowClosed = block.timestamp >= p.proposedAt + DISPUTE_WINDOW;
+        if (p.state == SlashState.Pending && !windowClosed) revert BadProposalState();
+        if (p.state != SlashState.Pending && p.state != SlashState.Resolved) revert BadProposalState();
+        p.state = SlashState.Executed;
+        receipts.slash(p.agent, p.amount, reason);
+        if (address(privateReceipts) != address(0)) privateReceipts.slashPrivate(p.agent);
+        emit SlashSubmitted(p.agent, p.amount, p.evidenceHash, reason, msg.sender);
+    }
+
     function rotate(address[] calldata newVerifiers, uint256 newThreshold, bytes[] calldata sigs) external {
         _check(rotationDigest(newVerifiers, newThreshold), sigs);
         rotationNonce++;
@@ -128,6 +209,14 @@ contract Policy {
 
     function slashDigest(address agent, uint256 amount, bytes32 reasonHash, bytes32 evidenceHash) public view returns (bytes32) {
         return keccak256(abi.encode(DOMAIN, "slash", block.chainid, address(this), slashNonce, agent, amount, reasonHash, evidenceHash));
+    }
+
+    function proposalDigest(address agent, uint256 amount, bytes32 reasonHash, bytes32 evidenceHash) public view returns (bytes32) {
+        return keccak256(abi.encode(DOMAIN, "slashProposal", block.chainid, address(this), slashNonce, agent, amount, reasonHash, evidenceHash));
+    }
+
+    function resolutionDigest(uint256 proposalId, bool uphold, bytes32 rationaleHash) public view returns (bytes32) {
+        return keccak256(abi.encode(DOMAIN, "resolveDispute", block.chainid, address(this), proposalId, uphold, rationaleHash));
     }
 
     function rotationDigest(address[] calldata newVerifiers, uint256 newThreshold) public view returns (bytes32) {

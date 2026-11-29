@@ -2,6 +2,7 @@
 // with signatures; anyone may submit; the set can rotate without touching state.
 const { expect } = require("chai");
 const { ethers } = require("hardhat");
+const { time } = require("@nomicfoundation/hardhat-network-helpers");
 
 describe("policy (Step 2: state/policy split, m-of-n)", function () {
   let bond, receipts, policy, v1, v2, v3, nv1, nv2, agent, payer, rando;
@@ -144,5 +145,108 @@ describe("policy (Step 2: state/policy split, m-of-n)", function () {
 
   it("setPolicy can be wired exactly once", async () => {
     await expect(receipts.setPolicy(rando.address)).to.be.revertedWithCustomError(receipts, "BadInput");
+  });
+
+  // Step 9.1: a slash the accused can contest — propose → 72h window → finalize.
+  describe("slash proposals (Step 9: evidence window)", function () {
+    const WINDOW = 72n * 3600n;
+    let evidence;
+
+    async function proposeId(signers, reason = "wash trading") {
+      evidence = ethers.id("evidence: wash trading pattern");
+      const sigs = await signed(await policy.proposalDigest(agent.address, 100n, ethers.id(reason), evidence), signers);
+      const tx = await policy.proposeSlash(agent.address, 100n, reason, evidence, sigs);
+      const receipt = await tx.wait();
+      const log = receipt.logs.find((l) => l.fragment?.name === "SlashProposed");
+      return log.args.proposalId;
+    }
+
+    it("an uncontested proposal executes after the window", async () => {
+      await submitTally([v1, v2]);
+      await bond.transfer(agent.address, 100n);
+      await bond.connect(agent).approve(await receipts.getAddress(), 100n);
+      await receipts.connect(agent).deposit(100n);
+
+      const id = await proposeId([v1, v2]);
+      const p = await policy.proposals(id);
+      expect(p.state).to.equal(0n); // Pending
+      expect(p.agent).to.equal(agent.address);
+
+      // inside the window it cannot execute
+      await expect(policy.finalizeSlash(id, "wash trading")).to.be.revertedWithCustomError(policy, "BadProposalState");
+
+      await time.increase(WINDOW + 1n);
+      await expect(policy.finalizeSlash(id, "wash trading"))
+        .to.emit(policy, "SlashSubmitted").withArgs(agent.address, 100n, evidence, "wash trading", (await ethers.getSigners())[0].address);
+      expect(await receipts.reputation(agent.address)).to.equal(0n);
+      expect(await bond.balanceOf("0x000000000000000000000000000000000000dEaD")).to.equal(100n);
+      expect((await policy.proposals(id)).state).to.equal(4n); // Executed
+    });
+
+    it("the accused opens a dispute; upheld verdict finalizes immediately", async () => {
+      await bond.transfer(agent.address, 100n);
+      await bond.connect(agent).approve(await receipts.getAddress(), 100n);
+      await receipts.connect(agent).deposit(100n);
+
+      const id = await proposeId([v1, v2]);
+      const defense = ethers.id("defense: those were two different integrations");
+      await expect(policy.connect(agent).openDispute(id, defense))
+        .to.emit(policy, "DisputeOpened").withArgs(id, defense);
+      expect((await policy.proposals(id)).disputeEvidence).to.equal(defense);
+
+      const rationale = ethers.id("ruling: the evidence stands");
+      const sigs = await signed(await policy.resolutionDigest(id, true, rationale), [v2, v3]);
+      await expect(policy.resolveDispute(id, true, rationale, sigs))
+        .to.emit(policy, "DisputeResolved").withArgs(id, true, rationale);
+
+      // upheld → executable now, without waiting out the window
+      await policy.finalizeSlash(id, "wash trading");
+      expect(await receipts.reputation(agent.address)).to.equal(0n);
+      expect(await bond.balanceOf("0x000000000000000000000000000000000000dEaD")).to.equal(100n);
+    });
+
+    it("a cancelled proposal can never execute — even past the window", async () => {
+      await bond.transfer(agent.address, 100n);
+      await bond.connect(agent).approve(await receipts.getAddress(), 100n);
+      await receipts.connect(agent).deposit(100n);
+
+      const id = await proposeId([v1, v2]);
+      await policy.connect(agent).openDispute(id, ethers.id("defense"));
+      const rationale = ethers.id("ruling: the accusation was wrong");
+      const sigs = await signed(await policy.resolutionDigest(id, false, rationale), [v1, v3]);
+      await policy.resolveDispute(id, false, rationale, sigs);
+
+      await expect(policy.finalizeSlash(id, "wash trading")).to.be.revertedWithCustomError(policy, "BadProposalState");
+      await time.increase(WINDOW + 1n);
+      await expect(policy.finalizeSlash(id, "wash trading")).to.be.revertedWithCustomError(policy, "BadProposalState");
+      expect(await bond.balanceOf(agent.address)).to.equal(0n); // nothing burned — bond still sits in escrow
+      expect(await receipts.reputation(agent.address)).to.equal(0n); // no tally happened here — nothing to wipe either way
+    });
+
+    it("only the accused may dispute — a defense signed by the accused is the point", async () => {
+      const id = await proposeId([v1, v2]);
+      await expect(policy.connect(rando).openDispute(id, ethers.id("not my fight")))
+        .to.be.revertedWithCustomError(policy, "NotAgent");
+    });
+
+    it("a signed proposal is single-use — the nonce makes replays recover wrong signers", async () => {
+      evidence = ethers.id("e");
+      const sigs = await signed(await policy.proposalDigest(agent.address, 100n, ethers.id("wash trading"), evidence), [v1, v2]);
+      await policy.proposeSlash(agent.address, 100n, "wash trading", evidence, sigs);
+      await expect(policy.proposeSlash(agent.address, 100n, "wash trading", evidence, sigs)).to.be.reverted;
+    });
+
+    it("the finalized reason must match what the quorum signed", async () => {
+      const id = await proposeId([v1, v2]);
+      await time.increase(WINDOW + 1n);
+      await expect(policy.finalizeSlash(id, "a different accusation")).to.be.revertedWithCustomError(policy, "BadInput");
+    });
+
+    it("a disputed proposal outside the window stays open — the window is for the accused", async () => {
+      const id = await proposeId([v1, v2]);
+      await time.increase(WINDOW + 1n); // window closes while Pending...
+      await expect(policy.connect(agent).openDispute(id, ethers.id("too late")))
+        .to.be.revertedWithCustomError(policy, "BadProposalState"); // ...and the accused can no longer contest
+    });
   });
 });

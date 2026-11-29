@@ -83,7 +83,10 @@ TASKS = [
         "title": "Dispute-endpoint tests",
         "what": "indexing + endpoint coverage in the gate suite.",
         "files": ["test/gate.js"],
-        "check": {"kind": "command", "cmd": "npx hardhat test test/gate.js"},
+        "check": {"kind": "all", "of": [
+            {"kind": "grep", "file": "test/gate.js", "pattern": "disputes"},
+            {"kind": "command", "cmd": "npx hardhat test test/gate.js"},
+        ]},
         "accept": "green",
     },
     {
@@ -123,7 +126,10 @@ TASKS = [
         "title": "Remote-verifier tests",
         "what": "mock remote verifier in the suite; refusal and timeout paths.",
         "files": ["test/gate.js"],
-        "check": {"kind": "command", "cmd": "npx hardhat test test/gate.js"},
+        "check": {"kind": "all", "of": [
+            {"kind": "grep", "file": "test/gate.js", "pattern": "remote|attest"},
+            {"kind": "command", "cmd": "npx hardhat test test/gate.js"},
+        ]},
         "accept": "green including remote-signer paths",
     },
     {
@@ -239,11 +245,11 @@ def eval_check(check, full: bool) -> tuple[bool | None, str]:
     kind = check["kind"]
     if kind == "all":
         results = [eval_check(c, full) for c in check["of"]]
-        passed = all(p for p, _ in results if p is not None) and all(p is not False for p, _ in results)
+        if any(p is False for p, _ in results):
+            return False, " + ".join(d for _, d in results)
         if any(p is None for p, _ in results):
-            return (True if all(p is not False for p, _ in results) else None,
-                    " + ".join(d for _, d in results))
-        return passed, " + ".join(d for _, d in results)
+            return None, " + ".join(d for _, d in results)
+        return True, " + ".join(d for _, d in results)
     if kind == "any":
         results = [eval_check(c, full) for c in check["of"]]
         passed = any(p for p, _ in results if p is True)
@@ -313,12 +319,14 @@ def main() -> int:
         return 0 if pending == 0 else 1
 
     if args.next:
-        for t, passed, detail in rows:
-            if passed is not True:
-                print(f"next: {t['id']} — {t['title']}\n\n{t['what']}\n\nfiles: {', '.join(t['files'])}\naccept: {t['accept']}\ncheck:  {detail}")
-                return 1
-        print("every task is done")
-        return 0
+        # prefer a task we *know* is undone; fall back to the first unverified one
+        pick = next((r for r in rows if r[1] is False), next((r for r in rows if r[1] is None), None))
+        if pick is None:
+            print("every task is done")
+            return 0
+        t, _, detail = pick
+        print(f"next: {t['id']} — {t['title']}\n\n{t['what']}\n\nfiles: {', '.join(t['files'])}\naccept: {t['accept']}\ncheck:  {detail}")
+        return 1
 
     # status table (default) or --auto (same rows, verbose detail)
     cur_step = cur_item = None
