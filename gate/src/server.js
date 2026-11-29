@@ -360,9 +360,6 @@ export function createServer(ctx, { allowedOrigin = "*", webDist = "", ratePerMi
     if ((req.method === "POST" || req.method === "GET") && pathname === "/mcp") {
       if (!allow(`${clientIp(req)}:mcp`, mcpRatePerMinute)) return send(429, { error: "RATE_LIMITED", message: "Too many requests this minute." });
     }
-    if ((req.method === "POST" && pathname === "/tally") || (req.method === "GET" && pathname === "/risk")) {
-      if (!allow(clientIp(req), ratePerMinute)) return send(429, { error: "RATE_LIMITED", message: "Too many requests this minute." });
-    }
 
     // Streamable HTTP transport's optional SSE channel for server-initiated
     // messages. We never push, and we close promptly — health probes fetch GET

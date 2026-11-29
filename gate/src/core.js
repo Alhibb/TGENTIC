@@ -100,12 +100,15 @@ export async function handleTally(ctx, body) {
     // store knows a newer version, binding to a superseded one is rejected.
     let boundHash = null;
     if (manifest !== undefined) {
-      const v = await verifyManifest(manifest);
-      if (!v.ok) throw new GateError("MANIFEST_INVALID", `The manifest does not verify: ${v.errors[0] ?? "invalid"}.`, 400);
-      if (manifest.agent.toLowerCase() !== agent.toLowerCase())
-        throw new GateError("MANIFEST_MISMATCH", "The manifest's agent is not the agent being tallied.", 400);
       const current = ctx.manifests?.byAgent?.get(agent.toLowerCase());
       boundHash = manifestHash(manifest);
+      const v = await verifyManifest(manifest);
+      // A delegated-key manifest cannot verify standalone — but when it is the
+      // store's current version, chain resolution already established it.
+      if (!v.ok && !(current && manifestHash(current) === boundHash))
+        throw new GateError("MANIFEST_INVALID", `The manifest does not verify: ${v.errors[0] ?? "invalid"}.`, 400);
+      if (manifest.agent.toLowerCase() !== agent.toLowerCase())
+        throw new GateError("MANIFEST_MISMATCH", "The manifest's agent is not the agent being tallied.", 400);
       if (current && manifestHash(current) !== boundHash)
         throw new GateError("MANIFEST_STALE", "The manifest was superseded — bind the current version instead.", 409);
     }

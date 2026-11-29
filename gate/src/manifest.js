@@ -85,11 +85,15 @@ export async function signManifest(walletClient, manifest) {
  * delegated key, pass `{ previous }` (the latest verified predecessor manifest
  * for the same agent & chain); `m.version` must equal `previous.version + 1`
  * and the signer must be `m.agent` or listed in `previous.signingKeys`.
+ * By default `previous` is itself standalone-verified — set `previousVerified`
+ * when the caller already established it (e.g. `resolveManifests` accepting
+ * delegated-key links deeper than one hop).
  * For multi-hop rotations (v1 -> v2 -> v3), use `verifyManifestChain`.
  * Pure ecrecover — works offline, no client needed.
  * @param {object} m
  * @param {object} [opts]
  * @param {object} [opts.previous] predecessor manifest authorizing delegated keys
+ * @param {boolean} [opts.previousVerified] skip standalone verification of `previous`
  * @returns {Promise<{ok:boolean, signer?:string, errors:string[]}>}
  */
 export async function verifyManifest(m, opts) {
@@ -104,8 +108,12 @@ export async function verifyManifest(m, opts) {
   const previous = opts && typeof opts === "object" ? opts.previous : undefined;
   const authorized = [m.agent.toLowerCase()];
   if (previous !== undefined) {
-    const prevCheck = await verifyManifest(previous);
-    if (!prevCheck.ok) return { ok: false, errors: ["previous manifest is invalid"] };
+    if (typeof previous !== "object" || previous === null)
+      return { ok: false, errors: ["previous manifest must be an object"] };
+    if (!opts.previousVerified) {
+      const prevCheck = await verifyManifest(previous);
+      if (!prevCheck.ok) return { ok: false, errors: ["previous manifest is invalid"] };
+    }
     if (previous.agent.toLowerCase() !== m.agent.toLowerCase() || previous.chainId !== m.chainId) {
       return { ok: false, errors: ["previous manifest does not match agent or chainId"] };
     }
@@ -181,7 +189,10 @@ export async function resolveManifests(list) {
   let authorized = null;
   let current = null;
   for (const m of sorted) {
-    const v = await verifyManifest(m);
+    // Standalone verification anchors the chain root (agent-signed only);
+    // later versions are verified against the accepted predecessor — that is
+    // what authorizes delegated signingKeys without trusting the document.
+    const v = await verifyManifest(m, current ? { previous: current, previousVerified: true } : undefined);
     const at = `v${m?.version ?? "?"}`;
     if (!v.ok) {
       chain.push({ version: m?.version, ok: false });

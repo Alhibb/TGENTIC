@@ -131,13 +131,13 @@ describe("agent manifest", function () {
     it("drops a v2 signed by a key v1 never authorized", async () => {
       const [, stranger] = await ethers.getSigners();
       const v1 = await mf.signManifest(walletOf(wallet.address), versioned(wallet.address, 1));
-      // The forged v2 verifies standalone — stranger declared itself in its
-      // own signingKeys and signed it. Only the chain rule rejects it.
+      // The forged v2 fails standalone too — self-declared signingKeys do not
+      // authorize themselves (H1). The chain rule is a second, independent gate.
       const forged = await mf.signManifest(walletOf(stranger.address), versioned(wallet.address, 2, [stranger.address]));
-      expect((await mf.verifyManifest(forged)).ok).to.equal(true);
+      expect((await mf.verifyManifest(forged)).ok).to.equal(false);
       const { current, errors } = await mf.resolveManifests([v1, forged]);
       expect(current.version).to.equal(1); // chain stops at the trusted tip
-      expect(errors[0]).to.include("not authorized");
+      expect(errors[0]).to.include("previously authorized");
     });
 
     it("full rotation: v2 authorizes newKey, v3 is signed by newKey alone", async () => {
@@ -162,7 +162,7 @@ describe("agent manifest", function () {
       const stale = await mf.signManifest(walletOf(oldDelegate.address), versioned(wallet.address, 3, [oldDelegate.address]));
       const res = await mf.resolveManifests([v1, v2, stale]);
       expect(res.current.version).to.equal(2);
-      expect(res.errors[0]).to.include("not authorized");
+      expect(res.errors[0]).to.include("previously authorized");
       // …but the agent address anchors the identity forever — it is the
       // recovery path if a delegated key goes rogue.
       const recovery = await mf.signManifest(walletOf(wallet.address), versioned(wallet.address, 3, [wallet.address]));

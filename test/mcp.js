@@ -215,22 +215,23 @@ describe("mcp", function () {
 
       // Per-IP SSE cap (1): same IP gets 503 on a second concurrent stream, while a second IP succeeds.
       const c1 = new AbortController();
-      const s1 = await fetch(`${base}/mcp`, { headers: { "x-forwarded-for": "10.0.0.2" }, signal: c1.signal });
+      const sse = { accept: "text/event-stream" };
+      const s1 = await fetch(`${base}/mcp`, { headers: { ...sse, "x-forwarded-for": "10.0.0.2" }, signal: c1.signal });
       expect(s1.status).to.equal(200);
-      const s1Dup = await fetch(`${base}/mcp`, { headers: { "x-forwarded-for": "10.0.0.2" } });
+      const s1Dup = await fetch(`${base}/mcp`, { headers: { ...sse, "x-forwarded-for": "10.0.0.2" } });
       expect(s1Dup.status).to.equal(503);
 
       const c2 = new AbortController();
-      const s2 = await fetch(`${base}/mcp`, { headers: { "x-forwarded-for": "10.0.0.3" }, signal: c2.signal });
+      const s2 = await fetch(`${base}/mcp`, { headers: { ...sse, "x-forwarded-for": "10.0.0.3" }, signal: c2.signal });
       expect(s2.status).to.equal(200);
       // Global SSE cap (2): third IP gets 503.
-      const s3 = await fetch(`${base}/mcp`, { headers: { "x-forwarded-for": "10.0.0.4" } });
+      const s3 = await fetch(`${base}/mcp`, { headers: { ...sse, "x-forwarded-for": "10.0.0.4" } });
       expect(s3.status).to.equal(503);
 
       // After sseDurationMs elapses, slots auto-release without client abort.
       await new Promise((r) => setTimeout(r, 180));
       const c4 = new AbortController();
-      const s4 = await fetch(`${base}/mcp`, { headers: { "x-forwarded-for": "10.0.0.4" }, signal: c4.signal });
+      const s4 = await fetch(`${base}/mcp`, { headers: { ...sse, "x-forwarded-for": "10.0.0.4" }, signal: c4.signal });
       expect(s4.status).to.equal(200);
       c1.abort(); c2.abort(); c4.abort();
     } finally {
