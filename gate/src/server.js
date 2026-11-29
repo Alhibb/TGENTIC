@@ -469,7 +469,10 @@ export function createServer(ctx, { allowedOrigin = "*", webDist = "", ratePerMi
 
     // GET /tally/private — discoverability: the endpoint is POST-only, but a
     // GET should still say it exists (and whether the private layer is on).
+    // Browsers get the docs page; machines get the status as JSON.
     if (req.method === "GET" && pathname === "/tally/private") {
+      if (webDist && req.headers.accept?.includes("text/html"))
+        return serveStatic(webDist, "/private", res);
       const on = Boolean(ctx.privateReceipts && ctx.privatePolicy);
       return send(on ? 200 : 501, {
         endpoint: "/tally/private", method: "POST", enabled: on,

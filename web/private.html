@@ -1,0 +1,117 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>TGENTIC private receipts — sealed payer, counted score</title>
+  <meta name="description" content="POST /tally/private writes a receipt whose payer stays sealed behind a commitment. The agent's score counts it once — verified by the same quorum that guards public reputation.">
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=Newsreader:opsz,wght@6..72,400;6..72,600&display=swap" media="print" onload="this.media='all'">
+  <noscript><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=Newsreader:opsz,wght@6..72,400;6..72,600&display=swap"></noscript>
+  <link rel="stylesheet" href="/src/landing.css">
+  <script type="module" src="/src/landing.js"></script>
+  <style>
+    .pv-live { display: inline-flex; align-items: center; gap: 10px; font-family: "IBM Plex Mono", monospace; font-size: 12px; letter-spacing: .14em; text-transform: uppercase; color: var(--dim, #8b93a7); margin-bottom: 22px; }
+    .pv-dot { width: 8px; height: 8px; border-radius: 50%; background: #4ade80; animation: pv-pulse 1.6s infinite; }
+    @keyframes pv-pulse { 0%,100% { opacity: 1 } 50% { opacity: .25 } }
+    .pv-addr { font-family: "IBM Plex Mono", monospace; font-size: 12.5px; word-break: break-all; }
+  </style>
+</head>
+<body>
+  <header class="nav">
+    <div class="pill">
+      <a class="pill-mark" href="/"><img src="/brand/mark.svg" width="22" height="22" alt="">TGENTIC</a>
+      <span class="pill-label" aria-hidden="true" data-pill-label>private</span>
+      <button class="pill-menu" type="button" aria-haspopup="dialog" aria-controls="menu">Menu</button>
+    </div>
+    <a class="btn btn-blue nav-cta" href="/app">Open the dapp</a>
+  </header>
+
+  <dialog class="menu" id="menu" aria-label="Menu">
+    <button class="btn btn-line menu-close" type="button" data-close>Close</button>
+    <nav aria-label="Sections">
+      <a href="#how">How it works</a>
+      <a href="#try">Try it</a>
+      <a href="#contracts">Contracts</a>
+      <a href="/app">Open the dapp</a>
+    </nav>
+  </dialog>
+
+  <main id="top">
+    <section class="hero" data-label="private" aria-labelledby="h1">
+      <canvas class="field" aria-hidden="true"></canvas>
+      <div class="hero-copy wrap">
+        <div class="pv-live"><span class="pv-dot" id="dot"></span><span id="status">checking…</span></div>
+        <h1 id="h1">Reputation that <mark>seals the payer.</mark></h1>
+        <p class="lede">Some clients can't be named. <code>/tally/private</code> writes a receipt whose payer stays sealed behind a commitment — while the agent's score still counts it once, verified by the same quorum that guards public reputation.</p>
+        <div class="actions">
+          <a class="btn btn-blue" href="#try">Try it</a>
+          <a class="btn btn-line" href="#how">How it works</a>
+        </div>
+      </div>
+    </section>
+
+    <section class="readers wrap" id="how" data-label="how it works" aria-labelledby="h-how">
+      <div class="ico ico-empty" data-icon="lock" aria-hidden="true"></div>
+      <div>
+        <h2 id="h-how">What the chain remembers</h2>
+        <p class="asof">POST → /tally/private · the payer's signature is the opt-in</p>
+        <ul class="rows">
+          <li><span>commitment</span><span><code>H(payer, agent, amount, rating, salt)</code> — a sealed envelope landed in an incremental Merkle tree. Every historical root stays verifiable, so a carried proof checks against the root it was built on. No RPC, no trusting us.</span></li>
+          <li><span>nullifier</span><span><code>H(payer, agent, salt)</code> — a gate-held salt, so the public can't derive it. A repeat client re-spends the same one and is counted once: anonymous, but never two people.</span></li>
+          <li><span>paymentRef</span><span><code>keccak256(txHash)</code> — one payment funds exactly one receipt across both layers. Sealing the identity can't double-count.</span></li>
+          <li><span>score(agent)</span><span>Public and private reputation compose under the same bond gate — a private history still needs skin in the game.</span></li>
+        </ul>
+      </div>
+    </section>
+
+    <section class="proto wrap" id="try" data-label="try it" aria-labelledby="h-try">
+      <h2 id="h-try">Try it.</h2>
+      <p class="asof">This page is the human view; machines get the status as JSON from the same URL.</p>
+      <pre>curl -s https://www.tgentic.xyz/tally/private \
+  -H 'accept: application/json'</pre>
+      <p class="out"><b>→</b> "endpoint": "/tally/private", "method": "POST", "enabled": true</p>
+      <p class="asof" style="margin-top:40px">A private tally is a real payment plus the payer's signature opting in — the same verification, a different receipt.</p>
+      <pre>curl -s https://www.tgentic.xyz/tally/private \
+  -X POST -H 'content-type: application/json' \
+  -d '{"agent":"0x…","txHash":"0x…","rating":5,"signature":"0x…"}'</pre>
+      <p class="note">The signature signs a separate "private feedback" domain — nobody can force someone else's payment into hiding. Opt-in is the point.</p>
+    </section>
+
+    <section class="proto wrap" id="contracts" data-label="contracts" aria-labelledby="h-contracts">
+      <h2 id="h-contracts">On-chain, <mark>now.</mark></h2>
+      <p class="asof">Deployed to Robinhood Chain 4663 — a sibling of the receipts contract that just passed external review, so what is verified stays untouched.</p>
+      <ul class="rows">
+        <li><span>PrivateReceipts</span><span class="pv-addr"><a href="https://robinhoodchain.blockscout.com/address/0x37C3D92DfD3BC075f8646f468F527ef6716BE5C1" target="_blank" rel="noreferrer">0x37C3D92DfD3BC075f8646f468F527ef6716BE5C1</a> — Merkle tree, nullifiers, counted counters.</span></li>
+        <li><span>Policy</span><span class="pv-addr"><a href="https://robinhoodchain.blockscout.com/address/0x40FD0a8E574da8Fc5dA82F289ae11cc8F12DA88A" target="_blank" rel="noreferrer">0x40FD0a8E574da8Fc5dA82F289ae11cc8F12DA88A</a> — the same 2-of-3 quorum, <code>submitPrivateTally</code>.</span></li>
+      </ul>
+      <p class="note">Phase A: the quorum still sees the payment — it must verify it. Phase B hides it from them too, behind a ZK proof. That's the roadmap, not a promise on this page.</p>
+    </section>
+
+    <section class="close wrap" id="source" data-label="read the source" aria-labelledby="h-source">
+      <h2 id="h-source"><a href="https://github.com/Tgentic/TGENTIC/blob/main/contracts/PrivateReceipts.sol" target="_blank" rel="noreferrer">Read the <mark>source.</mark></a></h2>
+      <div class="close-row">
+        <p>The contract, the gate handler, and the spec are all public. Verify the page does what the code says.</p>
+        <div class="ico ico-receipt" data-icon="receipt" aria-hidden="true"></div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="foot" data-foot></footer>
+
+  <script>
+    // Same URL serves JSON to machines — fetch opts out of the HTML view.
+    const statusEl = document.getElementById("status");
+    const dot = document.getElementById("dot");
+    fetch("/tally/private", { headers: { accept: "application/json" } })
+      .then((r) => r.json())
+      .then((j) => {
+        statusEl.textContent = j.enabled ? "live · Robinhood Chain 4663" : "offline";
+        if (!j.enabled) dot.style.background = "#8b93a7";
+      })
+      .catch(() => { statusEl.textContent = "status unavailable"; });
+  </script>
+</body>
+</html>
