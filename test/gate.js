@@ -770,11 +770,11 @@ describe("gate", function () {
       const off = await post();
       expect(off.status).to.equal(501);
       expect((await off.json()).error).to.equal("PRIVATE_NOT_ENABLED");
-      ctx.privateReceipts = agent.address; ctx.policy = agent.address; ctx.nullifierSalt = ethers.ZeroHash;
+      ctx.privateReceipts = agent.address; ctx.privatePolicy = agent.address; ctx.nullifierSalt = ethers.ZeroHash;
       const bad = await fetch(`${base}/tally/private`, { method: "POST", headers: { "content-type": "application/json" }, body: "{}" });
       expect(bad.status).to.equal(400);
       expect((await bad.json()).error).to.equal("BAD_INPUT");
-      delete ctx.privateReceipts; delete ctx.policy; delete ctx.nullifierSalt;
+      delete ctx.privateReceipts; delete ctx.privatePolicy; delete ctx.nullifierSalt;
     } finally {
       server.close();
     }

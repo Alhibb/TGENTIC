@@ -174,13 +174,14 @@ export async function handleTally(ctx, body) {
 /**
  * POST /tally/private — Step 8 Phase A. Same payment verification as /tally;
  * the on-chain record carries commitment+nullifier instead of the payer.
- * Needs ctx.privateReceipts (sibling contract), ctx.policy (v3 path), and
+ * Needs ctx.privateReceipts (sibling contract), ctx.privatePolicy (v3 path —
+ * separate from ctx.policy, which stays on v2 for public tallies), and
  * ctx.nullifierSalt (gate-held secret) — all three or the feature stays off.
  * body: { agent, txHash, rating, signature }
  */
 export async function handlePrivateTally(ctx, body) {
   const { agent, txHash, rating, signature } = body ?? {};
-  if (!ctx.privateReceipts || !ctx.policy || !ctx.nullifierSalt)
+  if (!ctx.privateReceipts || !ctx.privatePolicy || !ctx.nullifierSalt)
     throw new GateError("PRIVATE_NOT_ENABLED", "Private receipts are not enabled on this gate.", 501);
   if (!isAddress(agent) || !isHash(txHash) || !Number.isInteger(rating) || rating < 1 || rating > 5 || !isHex(signature)) {
     throw new GateError("BAD_INPUT", "Send agent (address), txHash (32-byte hex), rating (whole number 1 to 5) and signature (hex).", 400);
@@ -209,13 +210,13 @@ export async function handlePrivateTally(ctx, body) {
     const commitment = privateCommitment({ payer, agent, amount, rating, salt });
     const nullifier = privateNullifier({ payer, agent, gateSalt: ctx.nullifierSalt });
 
-    const digest = await ctx.publicClient.readContract({ address: ctx.policy, abi: policyAbi, functionName: "privateTallyDigest", args: [getAddress(agent), commitment, nullifier, paymentRef, amount, rating] });
+    const digest = await ctx.publicClient.readContract({ address: ctx.privatePolicy, abi: policyAbi, functionName: "privateTallyDigest", args: [getAddress(agent), commitment, nullifier, paymentRef, amount, rating] });
     let pairs = await Promise.all(ctx.signers.map(async (acc) => ({ sig: await acc.signMessage({ message: { raw: digest } }), addr: acc.address })));
     pairs.sort((a, b) => (BigInt(a.addr) < BigInt(b.addr) ? -1 : BigInt(a.addr) > BigInt(b.addr) ? 1 : 0));
 
     const hash = await serializeWrite(ctx, async () => {
       const tx = await ctx.walletClient.writeContract({
-        address: ctx.policy, abi: policyAbi, functionName: "submitPrivateTally",
+        address: ctx.privatePolicy, abi: policyAbi, functionName: "submitPrivateTally",
         args: [getAddress(agent), commitment, nullifier, paymentRef, amount, rating, pairs.map((p) => p.sig)],
       });
       const done = await ctx.publicClient.waitForTransactionReceipt({ hash: tx, timeout: ctx.receiptTimeoutMs ?? 60_000 });

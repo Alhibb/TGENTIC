@@ -98,6 +98,7 @@ const ctx = {
   // gate-held nullifier salt are configured. No partial wiring — a salt
   // without the contract (or vice versa) would silently misbehave.
   privateReceipts: env.PRIVATE_RECEIPTS_ADDRESS ? getAddress(env.PRIVATE_RECEIPTS_ADDRESS) : null,
+  privatePolicy: env.PRIVATE_POLICY_ADDRESS ? getAddress(env.PRIVATE_POLICY_ADDRESS) : null,
   nullifierSalt: env.PRIVATE_NULLIFIER_SALT ? keccak256(toBytes(env.PRIVATE_NULLIFIER_SALT)) : null,
   inflight: new Set(),
   // Step 6: verified manifests loaded once. Candidates cover both layouts:
@@ -114,12 +115,12 @@ const ctx = {
 
 // Step 8 sanity: a configured private layer must be the one the policy wired.
 // Skipped entirely when unset — the deployed v2 policy predates the function.
-if (ctx.privateReceipts) {
-  if (!policy) { console.error("PRIVATE_RECEIPTS_ADDRESS is set but POLICY_ADDRESS is not — private tallies need the m-of-n path."); process.exit(1); }
-  const wired = await publicClient.readContract({ address: policy, abi: policyAbi, functionName: "privateReceipts" })
-    .catch(() => { console.error("The policy does not expose privateReceipts() — a v3 policy deployment is required for private tallies."); process.exit(1); });
-  if (wired.toLowerCase() !== ctx.privateReceipts.toLowerCase()) { console.error(`PRIVATE_RECEIPTS_ADDRESS ${ctx.privateReceipts} does not match the policy's wired private layer ${wired}.`); process.exit(1); }
-  console.log(`step-8 private layer: ${ctx.privateReceipts}`);
+if (ctx.privateReceipts || ctx.privatePolicy || ctx.nullifierSalt) {
+  if (!(ctx.privateReceipts && ctx.privatePolicy && ctx.nullifierSalt)) { console.error("Private tallies need all of PRIVATE_RECEIPTS_ADDRESS, PRIVATE_POLICY_ADDRESS, PRIVATE_NULLIFIER_SALT."); process.exit(1); }
+  const wired = await publicClient.readContract({ address: ctx.privatePolicy, abi: policyAbi, functionName: "privateReceipts" })
+    .catch(() => { console.error("PRIVATE_POLICY_ADDRESS does not expose privateReceipts() — a v3 policy deployment is required."); process.exit(1); });
+  if (wired.toLowerCase() !== ctx.privateReceipts.toLowerCase()) { console.error(`PRIVATE_RECEIPTS_ADDRESS ${ctx.privateReceipts} does not match the private policy's wired layer ${wired}.`); process.exit(1); }
+  console.log(`step-8 private layer: ${ctx.privateReceipts} via ${ctx.privatePolicy}`);
 }
 
 const port = Number(env.PORT ?? 8788); // 8787 left reserved
