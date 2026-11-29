@@ -467,6 +467,17 @@ export function createServer(ctx, { allowedOrigin = "*", webDist = "", ratePerMi
       }
     }
 
+    // GET /tally/private — discoverability: the endpoint is POST-only, but a
+    // GET should still say it exists (and whether the private layer is on).
+    if (req.method === "GET" && pathname === "/tally/private") {
+      const on = Boolean(ctx.privateReceipts && ctx.privatePolicy);
+      return send(on ? 200 : 501, {
+        endpoint: "/tally/private", method: "POST", enabled: on,
+        contracts: on ? { privateReceipts: ctx.privateReceipts, privatePolicy: ctx.privatePolicy } : null,
+        hint: "POST {agent, txHash, rating, signature} — the payer's signature opts the receipt into the private set.",
+      });
+    }
+
     if (req.method !== "POST" || (pathname !== "/tally" && pathname !== "/tally/private" && pathname !== "/mcp")) {
       if (webDist && req.method === "GET") return serveStatic(webDist, req.url, res);
       return send(404, { error: "NOT_FOUND" });
