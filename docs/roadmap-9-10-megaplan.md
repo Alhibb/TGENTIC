@@ -181,6 +181,7 @@ read-path primitive + spec; an on-chain handshake is later work.
 | Task | What | Check |
 |---|---|---|
 | 10.3a | `docs/eip-draft-receipts.md` — receipt fields, quorum attestation, sealed-commitment option, verification algorithm | file exists |
+| 10.3b | EIP submitted — Ethereum Magicians thread or EIPS PR; done when the submission link is recorded in the doc | grep submission venue |
 
 ### 10.4 Second chain — Base mainnet (decided)
 

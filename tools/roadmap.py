@@ -255,6 +255,14 @@ TASKS = [
         "accept": "draft ready for external review",
     },
     {
+        "id": "10.3b", "step": 10, "item": "Standards track",
+        "title": "EIP submitted — the external step",
+        "what": "draft → real submission: Ethereum Magicians thread or EIPS PR. Done when the submission link is recorded in the doc itself — self-reported status is not proof.",
+        "files": ["docs/eip-draft-receipts.md"],
+        "check": {"kind": "grep", "file": "docs/eip-draft-receipts.md", "pattern": "ethereum-magicians|github.com/ethereum/EIPs/pull|eips.ethereum.org/EIPS/eip-[0-9]"},
+        "accept": "the draft lives in a public review venue, linked",
+    },
+    {
         "id": "10.4a", "step": 10, "item": "Second chain — Base",
         "title": "scripts/deploy-base-mainnet.js",
         "what": "generalized deploy for chain 8453; contracts are chain-agnostic (chainId in every domain).",
@@ -339,7 +347,22 @@ def main() -> int:
     ap.add_argument("--next", action="store_true", help="show the first pending task in detail")
     ap.add_argument("--task", metavar="ID", help="show one task")
     ap.add_argument("--json", action="store_true", help="machine-readable output")
+    ap.add_argument("--sync", action="store_true", help="self-audit: task ids in the megaplan doc vs TASKS — catches drift like the five missing tasks did")
     args = ap.parse_args()
+
+    if args.sync:
+        doc = (ROOT / "docs" / "roadmap-9-10-megaplan.md").read_text()
+        doc_ids = set(re.findall(r"\b(?:9|10)\.\d+[a-z]?\b", doc))
+        tool_ids = {t["id"] for t in TASKS}
+        # doc may legitimately name parents (9.1, 10.4) — only lettered ids are tasks
+        doc_task_ids = {i for i in doc_ids if i[-1].isalpha()}
+        # 9.0 is the M1-hardening prerequisite — a tool anchor, not a doc task
+        missing_in_tool = sorted(doc_task_ids - tool_ids)
+        missing_in_doc = sorted((tool_ids - doc_task_ids) - {"9.0"})
+        print(f"doc task ids: {len(doc_task_ids)} · tool tasks: {len(tool_ids)}")
+        print(f"in doc but not tool: {missing_in_tool or 'none'}")
+        print(f"in tool but not doc: {missing_in_doc or 'none'}")
+        return 0 if not missing_in_tool and not missing_in_doc else 1
 
     rows = status(TASKS, args.full)
     done = sum(1 for _, p, _ in rows if p is True)
