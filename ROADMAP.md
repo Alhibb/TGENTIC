@@ -118,21 +118,21 @@ can stay private without weakening the tally.
 
 ## Step 9 — Disputes & governance
 
-- [ ] Slash disputes: evidence window before a slash becomes final
-- [ ] Appeals process with published outcomes
-- [ ] Community governance over the verifier set
-- [ ] Viewing-key access for dispute auditors — read the evidence, control nothing
-- [ ] Slash insurance research (bond-backed)
+- [x] Slash disputes: evidence window before a slash becomes final — two-phase `proposeSlash → 72h DISPUTE_WINDOW → finalizeSlash` in Policy, the accused's own signature opens the dispute, m-of-n `resolveDispute` rules; a cancelled proposal can never execute. **Live on-chain** (private line `Policy 0x63ea3630A269d86a5Ab191bEa9c7fb2932B1C852`, `DISPUTE_WINDOW` reads 259200)
+- [x] Appeals process with published outcomes — `GET /disputes` + `GET /disputes/{id}` serve the public docket: every proposal, its window, the filed defense, the quorum's ruling; `docs/disputes.md` specifies the flow
+- [x] Community governance over the verifier set — remote-verifier protocol (`docs/remote-verifier-protocol.md`: `POST /attest` carries the evidence context, remote operators verify independently, no blind signing), reference service in `agents/verifier/`, gate-side `remoteSigner` tolerating refusal; rotation + admission rules in `docs/governance.md`
+- [x] Viewing-key access for dispute auditors — registered auditors (`DISPUTE_AUDITORS`) carry a payer-signed viewing grant to `GET /disputes/{id}/evidence` for a delegated read of that payer's trail; `docs/dispute-auditors.md`
+- [x] Slash insurance research (bond-backed) — `docs/slash-insurance.md`: four options priced, slash-proceeds mutual fund recommended
 
 **Done means:** being slashed is a process with due diligence, not a
 switch.
 
 ## Step 10 — The standard
 
-- [ ] Trust-registry interoperability: read TGENTIC scores from other trust systems, and vice versa
-- [ ] Agent-to-agent trust negotiation: agents check each other before collaborating or paying
-- [ ] Contribute the receipt format to a standards track (EIP / ERC)
-- [ ] Reference deployments on a second chain
+- [x] Trust-registry interoperability: read TGENTIC scores from other trust systems, and vice versa — `GET /erc8004/feedback/{agent}/{payer}/{index}.json` serves feedback files with `proofOfPayment` for `giveFeedback`; `agents/erc8004-bridge/` submits them (payer-signs per spec); agent rows carry an `external` block reading the official ReputationRegistry `getSummary` filtered to our payer set, labeled unverified, never merged
+- [x] Agent-to-agent trust negotiation: agents check each other before collaborating or paying — `trustCheck`/`trust_check` in both SDKs answer `{ok, score, bond, flags, openDisputes}` in one call; `docs/agent-trust-negotiation.md` specifies the protocol
+- [x] Contribute the receipt format to a standards track (EIP / ERC) — `docs/eip-draft-receipts.md` drafts the format: fields, quorum attestation model, sealed-commitment option, verification algorithm
+- [~] Reference deployments on a second chain — `scripts/deploy-base-mainnet.js` ships the full-stack deploy for Base (8453) with USDC as the payment asset (native EIP-3009 — config-shaped change, decision recorded in `docs/multi-chain-design.md`); the live deploy itself is an operator decision pending funds + a Base verifier set
 
 **Done means:** TGENTIC is not a product you adopt — it is plumbing
 anyone can build on.

@@ -5,6 +5,7 @@ import { flagsFor, FLAG_TEXT } from "./flags.js";
 import { renderReportHtml } from "../../../sdk/src/report-html.js";
 import { erc8004Of, EXPLORER } from "./erc8004.js";
 import { fetchManifest, fetchManifestMap } from "./manifests.js";
+import { fetchDisputes } from "./disputes.js";
 import { HAS_PRIVY } from "./privy.js";
 import { useLogin, usePrivy, useWallets } from "@privy-io/react-auth";
 import { api as demoApi } from "./demo.js";
@@ -496,6 +497,44 @@ function Board() {
   );
 }
 
+/* ------------------------------- Disputes (the public docket) ------------------------------- */
+
+const STATE_BADGE = { Pending: "warn-text", Disputed: "warn-text", Resolved: "", Cancelled: "mute", Executed: "mute" };
+
+function Disputes() {
+  const [st, retry] = useLoad(() => fetchDisputes(), [], POLL_MS);
+  return (
+    <div className="page">
+      <div className="page-head">
+        <PixelIcon name="verify" size={56} />
+        <div><h1>Disputes</h1><p className="hint">The public docket. A slash is proposed first — the accused gets 72h to contest with their own signature, the quorum rules, and every ruling is published here. An empty docket means nothing is being contested.</p></div>
+      </div>
+      {!api.deployed && <NotDeployed />}
+      {api.deployed && st.s === "loading" && <Loading what="disputes" />}
+      {api.deployed && st.s === "error" && <Failed text={st.text} retry={retry} />}
+      {api.deployed && st.s === "done" && (() => {
+        const { disputes } = st.data;
+        if (disputes.length === 0) return <p className="state">No disputes on the docket — the court is open, nothing is on trial.</p>;
+        return (
+          <ol className="board">{disputes.map((d) => (
+            <li key={`${d.policy}-${d.proposalId}`}>
+              <div className="board-row">
+                <span className="rank mono">#{d.proposalId}</span>
+                <Identicon address={d.agent} size={32} />
+                <a className="mono" href={`#/lookup/${d.agent}`}>{short(d.agent)}</a>
+                <span className={`b-meta mono ${STATE_BADGE[d.state] ?? ""}`}>{d.state}</span>
+                <span className="b-meta mono hide-sm">{tok(BigInt(d.amount), 6)} USDG</span>
+                <span className="b-meta mono hide-sm">{d.disputeEvidence && d.disputeEvidence !== "0x" + "0".repeat(64) ? "defense filed" : d.state === "Pending" ? "window open" : ""}</span>
+                {api.explorer && <a className="dir-ext" href={`${api.explorer}/address/${d.policy}`} target="_blank" rel="noreferrer" title="View policy on explorer">↗</a>}
+              </div>
+            </li>
+          ))}</ol>
+        );
+      })()}
+    </div>
+  );
+}
+
 /* ------------------------------- Agents (signed identities) ------------------------------- */
 
 function Agents() {
@@ -717,7 +756,7 @@ export default function App() {
   };
   const privy = HAS_PRIVY ? { ready: p?.ready ?? false, authenticated: !!p?.authenticated, email, logout: () => p?.logout(), login: () => pl?.login() } : null;
   useEffect(() => mountLogoform(document.querySelector(".foot-field"), { mode: "band" }), []);
-  const tabs = [["lookup", "Lookup"], ["directory", "Directory"], ["agents", "Agents"], ["bond", "Bond"]];
+  const tabs = [["lookup", "Lookup"], ["directory", "Directory"], ["agents", "Agents"], ["disputes", "Disputes"], ["bond", "Bond"]];
   return (
     <>
       <header className="nav">
@@ -734,7 +773,7 @@ export default function App() {
         <p className="demo-bar" role="note">Demo data. Sample agents and receipts so you can see the dapp working; none of it is on chain. <a href={location.pathname + location.hash}>Leave demo</a></p>
       )}
       <main className={SHOW_DEMO_LABEL ? "has-demo" : ""}>
-        {name === "board" || name === "directory" ? <Board /> : name === "agents" ? <Agents /> : name === "bond" ? <Bond acct={acct} onConnect={connect} /> : name === "audit" ? (isAddress(param ?? "") ? <div className="page"><Audit a={param} acct={acct} onConnect={connect} /></div> : <Lookup />) : <Lookup param={param} />}
+        {name === "board" || name === "directory" ? <Board /> : name === "agents" ? <Agents /> : name === "disputes" ? <Disputes /> : name === "bond" ? <Bond acct={acct} onConnect={connect} /> : name === "audit" ? (isAddress(param ?? "") ? <div className="page"><Audit a={param} acct={acct} onConnect={connect} /></div> : <Lookup />) : <Lookup param={param} />}
       </main>
       <footer className="foot" dangerouslySetInnerHTML={FOOT} />
     </>
