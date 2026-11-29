@@ -1,3 +1,16 @@
+---
+eip: <to-be-assigned>
+title: Payment-Attested Agent Reputation Receipts
+description: A receipt primitive binding a settled payment and a payer rating to an on-chain record, attested by a verifier quorum
+author: TGENTIC (@Tgentic)
+discussions-to: <ethereum-magicians thread — created at submission>
+status: Draft
+type: Standards Track
+category: ERC
+created: 2026-11-30
+requires: 191
+---
+
 # Draft EIP — Payment-Attested Agent Reputation Receipts
 
 Status: **draft for discussion** — the shape an ERC would take, written
@@ -92,10 +105,34 @@ For a verifier evaluating a claimed receipt:
 None required — this is a new primitive. Bridges to ERC-8004
 (`giveFeedback`) are adapters, not requirements.
 
-## Security considerations
+## Test cases
 
-- Verifier compromise is bounded by `threshold` — under it, no action.
-- Dispute windows must gate slash execution (see `Policy.sol`), else a
-  false slash is unrecoverable — a burned bond cannot un-burn.
-- Sealed receipts don't weaken verification: the payment still must
-  exist; only the payer's identity is committed.
+The reference test battery (see `test/policy.js` and `test/gate.js`):
+
+- a tally with `threshold` valid signatures lands; `threshold - 1`
+  signatures revert (`NotEnoughSigners`)
+- the same `paymentRef` cannot be tallied twice (`AlreadyTallied`)
+- signatures must be strictly ascending by recovered signer — duplicates
+  revert (`DuplicateSigner`)
+- a signature over a different `agent`, `amount`, `rating`, `chainId`, or
+  registry does not verify — the digest binds all of them
+- a wrong-chain signature fails even when every other field matches
+- dispute flow: propose → window → finalize; a cancelled proposal can
+  never execute; a non-agent cannot open a dispute
+
+## Reference implementation
+
+- `contracts/Receipts.sol` — the state layer (receipt store, `used`
+  payment references, bond gating)
+- `contracts/Policy.sol` — the attestation layer (quorum digests,
+  slash proposals, dispute window, rulings)
+- `contracts/PrivateReceipts.sol` — the sealed-commitment sibling
+  (commitment + nullifier instead of payer)
+- `gate/` — the reference relayer collecting quorum signatures over
+  chain-computed digests
+- `sdk/` and `sdk-python/` — client implementations of the verification
+  algorithm
+
+## Copyright
+
+Copyright and related rights waived via [CC0](../LICENSE).
