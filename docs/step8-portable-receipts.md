@@ -50,8 +50,9 @@ deterministic per (payer, agent) pair:
 - A different payer produces a different N — counts as new.
 
 So the Sybil property survives hidden payers: one client can never look
-like many. `usedNullifiers` doubles as the anti-replay set — the same
-receipt cannot be submitted twice.
+like many. Anti-replay lives on the *commitment* — `usedCommitments`
+rejects a resubmitted receipt; the nullifier set deliberately cannot do
+that job, because a repeat client legitimately reuses the same one.
 
 ## 3. Two phases, honestly scoped
 
@@ -99,19 +100,20 @@ commitment or by the agent.
 ## 4. Contract surface (v3 sketch — not deployed)
 
 ```solidity
-// added to the state layer (or a sibling contract — OPEN, see §6)
+// sibling contract (decided, §6) — contracts/PrivateReceipts.sol
 mapping(bytes32 => bool) public usedNullifier;
-uint256 public privateRoot;              // incremental Merkle root
-uint32  public privateLeafCount;
+mapping(bytes32 => bool) public usedCommitment;
+bytes32 public portableRoot;             // incremental Merkle root
+mapping(bytes32 => bool) public knownRoot; // every historical root stays verifiable
+uint32  public leafCount;
 
 function tallyPrivate(
     address agent,
     bytes32 commitment,
     bytes32 nullifier,
     uint256 amount,
-    uint8   rating,
-    bytes   calldata proof        // Phase B only; Phase A: quorum sigs
-) external onlyPolicy;
+    uint8   rating
+) external onlyPolicy;                    // Phase A: quorum sigs off-chain
 ```
 
 `reputation[agent] += amount * rating`; `receipts[agent]++`;
@@ -138,10 +140,10 @@ lookup — or a root checkpoint the agent carries). No gate, no RPC scan.
 
 ## 6. OPEN questions — decided later, not hand-waved
 
-- **Sibling contract vs in-place Receipts v3.** A separate
-  `PrivateReceipts` contract leaves the audited v2 untouched; in-place
-  keeps one source of truth but needs a full redeploy + state replay.
-  Leaning sibling.
+- **Sibling contract vs in-place Receipts v3.** Decided: sibling —
+  `contracts/PrivateReceipts.sol` exists with tests; the audited v2
+  stays untouched. `score(agent)` there already composes both layers
+  (public reputation + private, under the same bond gate).
 - **Settlement root for Phase B.** Who commits the settled-payment set —
   the facilitator, the quorum, a light-client-style accumulator? This is
   the hardest remaining design piece; Phase A does not need it.
