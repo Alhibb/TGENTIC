@@ -297,6 +297,9 @@ TASKS = [
 ]
 
 
+_CMD_CACHE: dict[str, tuple[bool, str]] = {}
+
+
 def eval_check(check, full: bool) -> tuple[bool | None, str]:
     """Return (passed, detail). None = skipped (command check without --full)."""
     kind = check["kind"]
@@ -323,12 +326,16 @@ def eval_check(check, full: bool) -> tuple[bool | None, str]:
     if kind == "command":
         if not full:
             return None, f"cmd `{check['cmd']}` (skipped — pass --full)"
+        if check["cmd"] in _CMD_CACHE:
+            return _CMD_CACHE[check["cmd"]]
         try:
             r = subprocess.run(check["cmd"], shell=True, cwd=ROOT,
                                capture_output=True, text=True, timeout=600)
-            return r.returncode == 0, f"cmd `{check['cmd']}` → exit {r.returncode}"
+            result = (r.returncode == 0, f"cmd `{check['cmd']}` → exit {r.returncode}")
         except subprocess.TimeoutExpired:
-            return False, f"cmd `{check['cmd']}` → timeout"
+            result = (False, f"cmd `{check['cmd']}` → timeout")
+        _CMD_CACHE[check["cmd"]] = result
+        return result
     return False, f"unknown check kind {kind}"
 
 
