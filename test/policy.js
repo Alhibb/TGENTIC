@@ -74,12 +74,51 @@ describe("policy (Step 2: state/policy split, m-of-n)", function () {
     expect(await receipts.reputation(agent.address)).to.equal(1_000_000n * 4n);
 
     const evidence = ethers.id("evidence: two self-transfers between the same pair, 10 minutes apart");
-    const sigs = await signed(await policy.slashDigest(agent.address, 100n, evidence), [v2, v3]);
+    const sigs = await signed(await policy.slashDigest(agent.address, 100n, ethers.id("wash trading"), evidence), [v2, v3]);
     await expect(policy.submitSlash(agent.address, 100n, "wash trading", evidence, sigs))
       .to.emit(policy, "SlashSubmitted").withArgs(agent.address, 100n, evidence, "wash trading", (await ethers.getSigners())[0].address);
 
     expect(await receipts.reputation(agent.address)).to.equal(0n);
     expect(await bond.balanceOf("0x000000000000000000000000000000000000dEaD")).to.equal(100n);
+  });
+
+  it("a signed slash is single-use: the nonce makes replays recover the wrong signers", async () => {
+    await bond.transfer(agent.address, 100n);
+    await bond.connect(agent).approve(await receipts.getAddress(), 100n);
+    await receipts.connect(agent).deposit(100n);
+    const evidence = ethers.id("evidence");
+    const sigs = await signed(await policy.slashDigest(agent.address, 100n, ethers.id("wash trading"), evidence), [v2, v3]);
+    await policy.submitSlash(agent.address, 100n, "wash trading", evidence, sigs);
+    // The same signatures build a different digest now — recovery misses the verifier set.
+    await expect(policy.submitSlash(agent.address, 100n, "wash trading", evidence, sigs)).to.be.reverted;
+  });
+
+  it("the reason is signed too: an approved slash cannot be re-reasoned", async () => {
+    await bond.transfer(agent.address, 100n);
+    await bond.connect(agent).approve(await receipts.getAddress(), 100n);
+    await receipts.connect(agent).deposit(100n);
+    const evidence = ethers.id("evidence");
+    const sigs = await signed(await policy.slashDigest(agent.address, 100n, ethers.id("wash trading"), evidence), [v2, v3]);
+    await expect(policy.submitSlash(agent.address, 100n, "totally different story", evidence, sigs)).to.be.reverted;
+  });
+
+  it("a slash wipes the private layer too — no sealed reputation survives", async () => {
+    const priv = await ethers.deployContract("PrivateReceipts", [await receipts.getAddress()]);
+    await priv.setPolicy(await policy.getAddress());
+    await policy.connect(v1).setPrivateReceipts(await priv.getAddress()); // v1 is the deployer
+    const commitment = ethers.id("c"), nullifier = ethers.id("n"), paymentRef = ethers.id("p");
+    const tallySigs = await signed(await policy.privateTallyDigest(agent.address, commitment, nullifier, paymentRef, 50n, 5n), [v1, v2]);
+    await policy.submitPrivateTally(agent.address, commitment, nullifier, paymentRef, 50n, 5n, tallySigs);
+    expect(await priv.privateReputation(agent.address)).to.equal(250n);
+    await bond.transfer(agent.address, 100n);
+    await bond.connect(agent).approve(await receipts.getAddress(), 100n);
+    await receipts.connect(agent).deposit(100n);
+    const evidence = ethers.id("evidence");
+    const sigs = await signed(await policy.slashDigest(agent.address, 100n, ethers.id("wash trading"), evidence), [v2, v3]);
+    await policy.submitSlash(agent.address, 100n, "wash trading", evidence, sigs);
+    expect(await receipts.reputation(agent.address)).to.equal(0n);
+    expect(await priv.privateReputation(agent.address)).to.equal(0n); // the sealed side dies with it
+    expect(await priv.score(agent.address)).to.equal(0n);
   });
 
   it("rotates the verifier set without touching state, and the old set loses power", async () => {

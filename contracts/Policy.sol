@@ -6,6 +6,7 @@ import "./Receipts.sol";
 /// Step 8 private set — sibling state layer (contracts/PrivateReceipts.sol).
 interface IPrivateReceipts {
     function tallyPrivate(address agent, bytes32 commitment, bytes32 nullifier, bytes32 paymentRef, uint256 amount, uint8 rating) external;
+    function slashPrivate(address agent) external;
 }
 
 /// Minimal ECDSA recovery over EIP-191 signed message hashes, with the
@@ -48,6 +49,7 @@ contract Policy {
     address[] public verifiers; // n
     mapping(address => bool) public isVerifier;
     uint256 public rotationNonce; // replay guard for rotations
+    uint256 public slashNonce; // replay guard for slashes — every signed slash is single-use
 
     event TallySubmitted(address indexed agent, address indexed payer, bytes32 indexed txHash, uint256 amount, uint8 rating, address submitter);
     event PrivateTallySubmitted(address indexed agent, bytes32 indexed commitment, bytes32 nullifier, uint256 amount, uint8 rating, address submitter);
@@ -93,11 +95,17 @@ contract Policy {
     }
 
     /// A slash requires the hash of the published evidence (tx hashes, pattern
-    /// description) — the evidence is part of the signed digest, so verifiers
-    /// sign what they reviewed.
+    /// description) AND the reason string — both are in the signed digest, so
+    /// verifiers sign exactly what lands on-chain and nobody can re-reason an
+    /// approved slash. slashNonce makes each signed decision single-use:
+    /// replaying the same signatures after a submit builds a different digest.
+    /// The private layer is wiped too — a slashed agent must not keep a sealed
+    /// history in the composed score.
     function submitSlash(address agent, uint256 amount, string calldata reason, bytes32 evidenceHash, bytes[] calldata sigs) external {
-        _check(slashDigest(agent, amount, evidenceHash), sigs);
+        _check(slashDigest(agent, amount, keccak256(bytes(reason)), evidenceHash), sigs);
+        slashNonce++;
         receipts.slash(agent, amount, reason);
+        if (address(privateReceipts) != address(0)) privateReceipts.slashPrivate(agent);
         emit SlashSubmitted(agent, amount, evidenceHash, reason, msg.sender);
     }
 
@@ -118,8 +126,8 @@ contract Policy {
         return keccak256(abi.encode(DOMAIN, "privateTally", block.chainid, address(this), agent, commitment, nullifier, paymentRef, amount, rating));
     }
 
-    function slashDigest(address agent, uint256 amount, bytes32 evidenceHash) public view returns (bytes32) {
-        return keccak256(abi.encode(DOMAIN, "slash", block.chainid, address(this), agent, amount, evidenceHash));
+    function slashDigest(address agent, uint256 amount, bytes32 reasonHash, bytes32 evidenceHash) public view returns (bytes32) {
+        return keccak256(abi.encode(DOMAIN, "slash", block.chainid, address(this), slashNonce, agent, amount, reasonHash, evidenceHash));
     }
 
     function rotationDigest(address[] calldata newVerifiers, uint256 newThreshold) public view returns (bytes32) {
