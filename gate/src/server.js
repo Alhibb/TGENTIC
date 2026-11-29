@@ -182,6 +182,7 @@ export function createServer(ctx, { allowedOrigin = "*", webDist = "", ratePerMi
       res.writeHead(status, {
         ...SECURITY_HEADERS,
         "content-type": "application/json",
+        "cache-control": "no-cache", // API answers are live state — a stale heuristic cache must never replay them
         "access-control-allow-origin": origin,
         "access-control-allow-methods": "GET, POST, OPTIONS",
         "access-control-allow-headers": "content-type, mcp-protocol-version, payment-signature, x-payment",
