@@ -4,6 +4,7 @@
 // could skew. Declared as each agent's `MCP` service in the ERC-8004 file.
 
 import { getAddress, isAddress, parseAbi } from "viem";
+import { privateCounts } from "./core.js";
 import { assessAgent, DEFAULT_FROM_BLOCK, LOG_BLOCK_RANGE } from "./heuristics.js";
 import { manifestHash } from "./manifest.js";
 
@@ -90,9 +91,10 @@ async function callTool(ctx, name, args) {
       } catch { throw new Error(`agentId ${a.agentId} is not registered on the identity registry`); }
     } else throw new Error("send agent (0x address) or agentId (integer)");
     const read = (fn, aa = [agent]) => ctx.publicClient.readContract({ address: ctx.tgentic, abi: receiptsAbi, functionName: fn, args: aa });
-    const [score, bond, receipts, payers, reputation, minBond] = await Promise.all([
+    const [score, bond, receipts, payers, reputation, minBond, priv] = await Promise.all([
       ...["score", "bond", "receipts", "payers", "reputation"].map((fn) => read(fn)),
       read("minBond", []),
+      privateCounts(ctx, agent),
     ]);
     const m = ctx.manifests?.byAgent?.get(agent.toLowerCase()) ?? null;
     return {
@@ -100,6 +102,7 @@ async function callTool(ctx, name, args) {
       agentId: m?.agentId ?? (Number.isInteger(a.agentId) ? a.agentId : null),
       manifest: m ? { name: m.name, version: m.version, endpoints: m.endpoints, signingKeys: m.signingKeys, issuedAt: m.issuedAt, manifestHash: manifestHash(m), demo: m.demo === true, verified: true } : null,
       score: score.toString(), reputation: reputation.toString(), receipts: receipts.toString(), payers: payers.toString(), bond: bond.toString(), counted: bond >= minBond,
+      ...(priv ? { private: priv } : {}),
     };
   }
   const agentArg = a.agent;
@@ -107,11 +110,12 @@ async function callTool(ctx, name, args) {
   const agent = getAddress(agentArg.toLowerCase());
   if (name === "get_agent_score") {
     const read = (fn, a = [agent]) => ctx.publicClient.readContract({ address: ctx.tgentic, abi: receiptsAbi, functionName: fn, args: a });
-    const [score, bond, receipts, payers, reputation, minBond] = await Promise.all([
+    const [score, bond, receipts, payers, reputation, minBond, priv] = await Promise.all([
       ...["score", "bond", "receipts", "payers", "reputation"].map((fn) => read(fn)),
       read("minBond", []),
+      privateCounts(ctx, agent),
     ]);
-    return { agent, score: score.toString(), reputation: reputation.toString(), receipts: receipts.toString(), payers: payers.toString(), bond: bond.toString(), counted: bond >= minBond };
+    return { agent, score: score.toString(), reputation: reputation.toString(), receipts: receipts.toString(), payers: payers.toString(), bond: bond.toString(), counted: bond >= minBond, ...(priv ? { private: priv } : {}) };
   }
   if (name === "get_agent_risk") {
     return assessAgent(ctx.publicClient, { address: ctx.tgentic, agent, fromBlock: ctx.detectFromBlock });

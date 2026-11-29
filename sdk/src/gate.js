@@ -30,6 +30,12 @@ export async function signViewGrant(signer, { payer, viewer, expiresAt }) {
 /** A grant travels as base64 JSON in the ?grant= param. */
 export const encodeViewGrant = (g) => b64(JSON.stringify(g));
 
+/** The exact string a private-tally opt-in commits to — the payer signs this
+ *  to move their receipt into the sealed set. Mirrors gate/src/core.js
+ *  privateFeedbackMessage; keep both in lockstep or signatures won't verify. */
+export const privateFeedbackMessage = ({ chainId, agent, txHash, rating }) =>
+  `TGENTIC private feedback\nchain: ${chainId}\nagent: ${getAddress(agent.toLowerCase())}\ntx: ${txHash.toLowerCase()}\nrating: ${rating}`;
+
 const authTypes = {
   TransferWithAuthorization: [
     { name: "from", type: "address" }, { name: "to", type: "address" }, { name: "value", type: "uint256" },
@@ -81,6 +87,25 @@ export function createGateClient({ gateUrl = DEFAULT_GATE, fetchImpl = fetch } =
 
     /** Every trusted manifest tip. */
     manifests: () => call("/manifests"),
+
+    /**
+     * Post a private tally (Step 8): the same payment, but the receipt lands
+     * sealed — a commitment in the Merkle tree, not a name on the ledger.
+     * The payer's signature is the opt-in; without it the request is just a
+     * public payment, never a private receipt.
+     * signer: anything with signMessage ({ message }) — the payer's key.
+     * Returns { tallyTx, private: true, commitment, salt, … } — keep the salt:
+     * it is the preimage half the payer carries to prove the receipt later.
+     */
+    async tallyPrivate({ agent, txHash, rating }, signer) {
+      agent = addr(agent);
+      api._chainId ??= (await api.health()).chainId;
+      const signature = await signer.signMessage({ message: privateFeedbackMessage({ chainId: api._chainId, agent, txHash, rating }) });
+      return call("/tally/private", {
+        method: "POST", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ agent, txHash, rating, signature }),
+      });
+    },
 
     health: () => call("/health"),
 

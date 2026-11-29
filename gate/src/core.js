@@ -27,6 +27,10 @@ export const policyAbi = parseAbi([
 // Step 8 sibling layer — the reads the gate needs pre-write.
 export const privateReceiptsAbi = parseAbi([
   "function usedPaymentRef(bytes32) view returns (bool)",
+  "function privateReputation(address) view returns (uint256)",
+  "function privateReceipts(address) view returns (uint256)",
+  "function privatePayers(address) view returns (uint256)",
+  "function score(address) view returns (uint256)", // public + private, same bond gate
 ]);
 const transferAbi = parseAbi(["event Transfer(address indexed from, address indexed to, uint256 value)"]);
 
@@ -72,6 +76,19 @@ export const privateFeedbackMessage = ({ chainId, agent, txHash, rating }) =>
 // nullifier underivable to the public, determinism keeps unique-payer honest.
 export const privateCommitment = ({ payer, agent, amount, rating, salt }) =>
   keccak256(encodePacked(["address", "address", "uint256", "uint8", "bytes32"], [getAddress(payer), getAddress(agent), amount, rating, salt]));
+/** Private-set counters for one agent — null when the private layer isn't
+ *  configured. Read surfaces attach it as its own block, never merged into
+ *  the public counters: "private" and "counted" must stay separable. */
+export async function privateCounts(ctx, agent) {
+  if (!ctx.privateReceipts) return null;
+  const read = (fn) => ctx.publicClient.readContract({ address: ctx.privateReceipts, abi: privateReceiptsAbi, functionName: fn, args: [getAddress(agent)] });
+  const [reputation, receipts, payers, score] = await Promise.all(
+    ["privateReputation", "privateReceipts", "privatePayers", "score"].map(read));
+  // score() on the sibling is the composed answer: public + private reputation
+  // under the same bond gate — the number a consumer should quote.
+  return { reputation: reputation.toString(), receipts: receipts.toString(), payers: payers.toString(), scoreTotal: score.toString() };
+}
+
 export const privateNullifier = ({ payer, agent, gateSalt }) =>
   keccak256(encodePacked(["address", "address", "bytes32"], [getAddress(payer), getAddress(agent), gateSalt]));
 
@@ -115,6 +132,12 @@ export async function handleTally(ctx, body) {
   try {
     const used = await ctx.publicClient.readContract({ address: ctx.tgentic, abi: tgenticAbi, functionName: "used", args: [txHash] });
     if (used) throw new GateError("ALREADY_TALLIED", "This transaction has already been counted.", 409);
+    // Mirror of the private path's check: a txHash already sealed privately
+    // must not be counted here too — one payment, one receipt, both layers.
+    if (ctx.privateReceipts) {
+      const privUsed = await ctx.publicClient.readContract({ address: ctx.privateReceipts, abi: privateReceiptsAbi, functionName: "usedPaymentRef", args: [keccak256(txHash)] });
+      if (privUsed) throw new GateError("ALREADY_TALLIED", "This transaction has already been counted.", 409);
+    }
 
     // Identity-verified payment (Step 6): when the client sends the agent's
     // manifest, the payer's signature must bind that manifest's hash — the

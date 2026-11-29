@@ -3,7 +3,8 @@ and the client end-to-end against replayed mainnet responses."""
 
 import unittest
 
-from tgentic import create_client, compute_flags
+from tgentic import create_client, compute_flags, private_feedback_message
+from tgentic.gate import _checksum
 from tgentic._keccak import keccak256
 from tgentic.abi import encode_call, event_topic, pad_address, selector
 
@@ -22,6 +23,23 @@ class Keccak(unittest.TestCase):
         self.assertEqual(selector("score(address)").hex(), "776f3843")
         self.assertEqual(selector("minBond()").hex(), "831518b7")
         self.assertEqual(selector("reputation(address)").hex(), "b9f79451")
+
+
+class Gate(unittest.TestCase):
+    def test_checksum_matches_eip55_vectors(self):
+        self.assertEqual(_checksum("0x5aaeb6053f3e94c9b9a09f33669435e7ef1beaed"),
+            "0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAed")
+        self.assertEqual(_checksum("0xfb6916095ca1df60bb79ce92ce3ea74c37c5d359"),
+            "0xfB6916095ca1df60bB79Ce92cE3Ea74c37c5d359")
+
+    def test_private_feedback_message_matches_gate(self):
+        # byte-identical to gate/src/core.js privateFeedbackMessage and the
+        # JS SDK — signed text must match on all three sides or verify fails.
+        self.assertEqual(
+            private_feedback_message(4663, AGENT, "0xAB12", 5),
+            "TGENTIC private feedback\nchain: 4663\n"
+            "agent: 0x85DB450017B448439dc63a7c566dD9b9E933D2be\n"
+            "tx: 0xab12\nrating: 5")
 
 
 class Abi(unittest.TestCase):

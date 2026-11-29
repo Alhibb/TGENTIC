@@ -2,7 +2,7 @@ import http from "node:http";
 import fs from "node:fs";
 import path from "node:path";
 import { getAddress } from "viem";
-import { GateError, handleTally, handlePrivateTally } from "./core.js";
+import { GateError, handleTally, handlePrivateTally, privateCounts } from "./core.js";
 import { assessAgent, computeFlags, DEFAULT_FROM_BLOCK, LOG_BLOCK_RANGE } from "./heuristics.js";
 import { handleMcp, MAX_BATCH } from "./mcp.js";
 import { manifestHash } from "./manifest.js";
@@ -33,7 +33,10 @@ const receiptsAbi = [
  *  Shared by GET /agents (the index) and GET /agents/<addr> (the lookup). */
 async function agentRow(ctx, agent, mine) {
   const read = (fn) => ctx.publicClient.readContract({ address: ctx.tgentic, abi: receiptsAbi, functionName: fn, args: [agent] });
-  const [score, reputation, receipts, payers, bond] = await Promise.all(["score", "reputation", "receipts", "payers", "bond"].map(read));
+  const [score, reputation, receipts, payers, bond, priv] = await Promise.all([
+    ...["score", "reputation", "receipts", "payers", "bond"].map(read),
+    privateCounts(ctx, agent),
+  ]);
   const risk = computeFlags(mine, agent);
   const manifest = ctx.manifests?.byAgent?.get(agent.toLowerCase());
   return {
@@ -41,6 +44,7 @@ async function agentRow(ctx, agent, mine) {
     score: score.toString(), reputation: reputation.toString(),
     receipts: receipts.toString(), payers: payers.toString(), bond: bond.toString(),
     counted: score > 0n, flagged: risk.flagged, flags: risk.flags,
+    ...(priv ? { private: priv } : {}),
     ...(manifest ? { name: manifest.name, manifestVerified: true } : {}),
   };
 }
@@ -422,7 +426,12 @@ export function createServer(ctx, { allowedOrigin = "*", webDist = "", ratePerMi
       try {
         // Normalize casing the way explorers do — viem rejects a mixed-case address
         // whose EIP-55 checksum doesn't match, which made those queries a 500.
-        return send(200, await assessAgent(ctx.publicClient, { address: ctx.tgentic, agent: getAddress(agent.toLowerCase()), fromBlock: ctx.detectFromBlock }));
+        const a = getAddress(agent.toLowerCase());
+        const [risk, priv] = await Promise.all([
+          assessAgent(ctx.publicClient, { address: ctx.tgentic, agent: a, fromBlock: ctx.detectFromBlock }),
+          privateCounts(ctx, a),
+        ]);
+        return send(200, { ...risk, ...(priv ? { private: priv } : {}) });
       } catch (e) {
         console.error("risk failed:", e?.shortMessage ?? e?.message ?? e);
         return send(500, { error: "INTERNAL", message: "The risk read failed." });

@@ -758,6 +758,66 @@ describe("gate", function () {
     }
   });
 
+  it("private tally: signed opt-in lands sealed, counters + read surface stay honest", async () => {
+    // Wire the private layer for real: sibling contract bound to the public
+    // state, its own m-of-n policy, ctx.signers signing like production.
+    const priv = await ethers.deployContract("PrivateReceipts", [await tm.getAddress()]);
+    const pol = await ethers.deployContract("Policy", [await priv.getAddress(), [gate.address], 1n]);
+    await priv.setPolicy(await pol.getAddress());
+    await pol.setPrivateReceipts(await priv.getAddress());
+    ctx.privateReceipts = await priv.getAddress();
+    ctx.privatePolicy = await pol.getAddress();
+    ctx.nullifierSalt = ethers.hexlify(ethers.randomBytes(32));
+    const gwc = ctx.walletClient;
+    ctx.signers = [{ address: gate.address, signMessage: ({ message }) => gwc.signMessage({ account: gate.address, message }) }];
+    const privSign = (txHash, rating) => payerW.signMessage({ message: core.privateFeedbackMessage({ chainId: ctx.chainId, agent: agent.address, txHash, rating }) });
+
+    const txHash = await pay();
+    const res = await core.handlePrivateTally(ctx, { agent: agent.address, txHash, rating: 5, signature: await privSign(txHash, 5) });
+    expect(res.private).to.equal(true);
+    expect(res.commitment).to.match(/^0x[0-9a-f]{64}$/);
+    expect(res.salt).to.match(/^0x[0-9a-f]{64}$/);
+    // Sealed side counted; the public ledger never saw it.
+    expect(await priv.privateReceipts(agent.address)).to.equal(1n);
+    expect(await priv.privatePayers(agent.address)).to.equal(1n);
+    expect(await priv.usedPaymentRef(ethers.keccak256(txHash))).to.equal(true);
+    expect(await tm.used(txHash)).to.equal(false);
+    expect(await tm.receipts(agent.address)).to.equal(0n);
+    // The payment can't fund a public receipt on top.
+    expect(await code(core.handleTally(ctx, { agent: agent.address, txHash, rating: 5, signature: await sign(payerW, txHash, 5) }))).to.equal("ALREADY_TALLIED");
+    expect(await code(core.handlePrivateTally(ctx, { agent: agent.address, txHash, rating: 5, signature: await privSign(txHash, 5) }))).to.equal("ALREADY_TALLIED");
+
+    // Read surface: the private block reports its own counters plus the
+    // composed (public + private, bond-gated) score.
+    const counts = await core.privateCounts(ctx, agent.address);
+    expect(counts).to.deep.equal({ reputation: (AMOUNT * 5n).toString(), receipts: "1", payers: "1", scoreTotal: (AMOUNT * 5n).toString() });
+
+    // A repeat client re-spends the same nullifier — counted once as a payer,
+    // still counted as a receipt. Repeat business, not a new person.
+    const txHash2 = await pay();
+    await core.handlePrivateTally(ctx, { agent: agent.address, txHash: txHash2, rating: 4, signature: await privSign(txHash2, 4) });
+    expect(await priv.privateReceipts(agent.address)).to.equal(2n);
+    expect(await priv.privatePayers(agent.address)).to.equal(1n);
+    const counts2 = await core.privateCounts(ctx, agent.address);
+    expect(counts2.scoreTotal).to.equal((AMOUNT * 5n + AMOUNT * 4n).toString());
+  });
+
+  it("private tally: the payer's opt-in signature is required", async () => {
+    const priv = await ethers.deployContract("PrivateReceipts", [await tm.getAddress()]);
+    const pol = await ethers.deployContract("Policy", [await priv.getAddress(), [gate.address], 1n]);
+    await priv.setPolicy(await pol.getAddress());
+    await pol.setPrivateReceipts(await priv.getAddress());
+    ctx.privateReceipts = await priv.getAddress();
+    ctx.privatePolicy = await pol.getAddress();
+    ctx.nullifierSalt = ethers.hexlify(ethers.randomBytes(32));
+
+    const txHash = await pay();
+    // A public-domain signature must not pass as private consent.
+    expect(await code(core.handlePrivateTally(ctx, { agent: agent.address, txHash, rating: 5, signature: await sign(payerW, txHash, 5) }))).to.equal("BAD_SIGNATURE");
+    // Nor a non-payer's signature on the right domain.
+    expect(await code(core.handlePrivateTally(ctx, { agent: agent.address, txHash, rating: 5, signature: await otherW.signMessage({ message: core.privateFeedbackMessage({ chainId: ctx.chainId, agent: agent.address, txHash, rating: 5 }) }) }))).to.equal("BAD_SIGNATURE");
+  });
+
   it("HTTP: /tally/private is 501 while the private layer is unconfigured, 400 on bad input when set", async () => {
     const server = srv.createServer(ctx).listen(0);
     await new Promise((r) => server.once("listening", r));
