@@ -165,6 +165,53 @@ Verifier checks `H(preimage) == commitment`, walks the path to `root`,
 and confirms `root` equals the on-chain root at `rootBlock` (one pinned
 lookup — or a root checkpoint the agent carries). No gate, no RPC scan.
 
+## 5.5 Filing a private tally — the payer's path (Phase A, live)
+
+Deployed on Robinhood Chain 4663: `PrivateReceipts`
+`0x37C3D92DfD3BC075f8646f468F527ef6716BE5C1` behind its own `Policy`
+`0x40FD0a8E574da8Fc5dA82F289ae11cc8F12DA88A` (same 2-of-3 quorum).
+The gate answers `POST /tally/private`. One real receipt is already sealed.
+
+Three steps, and only step 3 is new for an existing payer:
+
+1. **Pay through a facilitator.** The gate requires the settlement tx's
+   `from` to be an approved facilitator — a direct `transfer` is rejected
+   (`NOT_FACILITATOR`). Approve the facilitator once; it settles with
+   `transferFrom(payer → agent, amount)`.
+2. **Sign the opt-in.** The payer signs a distinct domain — it cannot be a
+   replayed public-tally signature, and nobody can hide someone else's
+   payment without it:
+
+   ```
+   TGENTIC private feedback
+   chain: 4663
+   agent: 0x<checksum>
+   tx: 0x<txhash-lowercase>
+   rating: <1-5>
+   ```
+
+3. **POST it.** `{agent, txHash, rating, signature}` → `/tally/private`.
+   The response carries `commitment` + `salt` — the preimage is the
+   carried half of the receipt. Keep it; the salt never touches the chain.
+
+SDK shorthand — both SDKs build the byte-identical domain:
+
+```js
+// sdk/src/gate.js — chainId is fetched once from /health
+await gate.tallyPrivate({ agent, txHash, rating }, payerWallet);
+```
+
+```python
+# sdk-python — signing stays with the caller
+from tgentic import chain_id, private_feedback_message, tally_private
+msg = private_feedback_message(chain_id(), agent, tx_hash, rating)
+sig = my_signer.sign(msg)                       # EIP-191, payer's key
+tally_private(GATE, agent, tx_hash, rating, sig)
+```
+
+Reference flow: `scripts/first-private-receipt.mjs` minted receipt #1
+end-to-end (facilitator settlement → 30 confirmations → opt-in → POST).
+
 ## 6. OPEN questions — decided later, not hand-waved
 
 - **Sibling contract vs in-place Receipts v3.** Decided: sibling —
@@ -182,8 +229,10 @@ lookup — or a root checkpoint the agent carries). No gate, no RPC scan.
   without revealing amount/rating — a second commitment layer or range
   proofs. Open.
 - **Flags semantics.** `single-payer`/`repeat-heavy` can't enumerate
-  hidden payers — a private-heavy agent should carry an explicit
-  `private-set` marker rather than silently evade heuristics.
+  hidden payers — resolved the honest way: read surfaces (`/agents`,
+  `/risk`, MCP tools, the dapp) carry an explicit `private` block, never
+  merged into public counters. Private-heavy agents are marked, not
+  silently flag-evading.
 
 ## 7. What Phase A deliberately does NOT claim
 

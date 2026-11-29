@@ -7,6 +7,8 @@ import { flagsFor } from "./flags.js";
 const env = import.meta.env;
 const ADDRESS = env.VITE_TGENTIC_ADDRESS || "";
 const DEPLOY_BLOCK = BigInt(env.VITE_DEPLOY_BLOCK || 0);
+// Step 8 sibling layer — sealed receipts live here; unset means pre-Step-8 deploys.
+const PRIVATE_ADDRESS = env.VITE_PRIVATE_RECEIPTS || "";
 // The Robinhood Chain RPC rejects getLogs spanning more than 10 million blocks, so the deploy block is required (tested: fromBlock 0 fails).
 const deployed = isAddress(ADDRESS) && DEPLOY_BLOCK > 0n;
 
@@ -38,11 +40,26 @@ async function readToken() {
   return { token, minBond, decimals, symbol };
 }
 
+const privateAbi = [
+  { type: "function", name: "privateReceipts", inputs: [{ type: "address" }], outputs: [{ type: "uint256" }], stateMutability: "view" },
+  { type: "function", name: "privatePayers", inputs: [{ type: "address" }], outputs: [{ type: "uint256" }], stateMutability: "view" },
+  { type: "function", name: "privateReputation", inputs: [{ type: "address" }], outputs: [{ type: "uint256" }], stateMutability: "view" },
+  { type: "function", name: "score", inputs: [{ type: "address" }], outputs: [{ type: "uint256" }], stateMutability: "view" },
+  { type: "function", name: "leafCount", inputs: [], outputs: [{ type: "uint32" }], stateMutability: "view" },
+];
+const pread = (fn, args) => pub.readContract({ address: PRIVATE_ADDRESS, abi: privateAbi, functionName: fn, args });
+const privateDeployed = isAddress(PRIVATE_ADDRESS);
+
 async function readAgent(a) {
-  const [score, reputation, paid, receipts, payers, bond, unlockAt] = await Promise.all(
-    ["score", "reputation", "paid", "receipts", "payers", "bond", "unlockAt"].map((f) => read(f, [a])),
-  );
-  return { score, reputation, paid, receipts, payers, bond, unlockAt };
+  const [score, reputation, paid, receipts, payers, bond, unlockAt, priv] = await Promise.all([
+    ...["score", "reputation", "paid", "receipts", "payers", "bond", "unlockAt"].map((f) => read(f, [a])),
+    privateDeployed
+      ? Promise.all(["privateReceipts", "privatePayers", "privateReputation", "score"].map((f) => pread(f, [a])))
+          .then(([receipts, payers, reputation, scoreTotal]) => ({ receipts, payers, reputation, scoreTotal }))
+          .catch(() => null) // a transient RPC hiccup must not blank the agent page
+      : null,
+  ]);
+  return { score, reputation, paid, receipts, payers, bond, unlockAt, private: priv };
 }
 
 let walletClient = null;
@@ -55,6 +72,7 @@ function connectPrivy(provider, address) {
 export const api = {
   live: true,
   deployed,
+  privateAddress: privateDeployed ? PRIVATE_ADDRESS : null,
   chainName: chain.name,
   explorer: env.VITE_EXPLORER || "https://robinhoodchain.blockscout.com",
   readToken,

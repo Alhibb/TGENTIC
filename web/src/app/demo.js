@@ -54,6 +54,7 @@ const wallet = { bal: 640n * T, allow: 0n };
 export const api = {
   live: false,
   deployed: true,
+  privateAddress: null, // the demo set has no sealed receipts to show
   chainName: "Robinhood Chain",
   explorer: null, // demo hashes are not on chain, so nothing to link
   demoAgents: agents.map((g) => g.a),

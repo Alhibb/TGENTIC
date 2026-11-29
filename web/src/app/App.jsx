@@ -154,6 +154,22 @@ function Profile({ a }) {
         <div><dt>Bond</dt><dd>{tok(d.bond, tk.decimals)} <small>{tk.symbol}</small></dd></div>
       </dl>
 
+      {d.private && d.private.receipts > 0n && (
+        <section className="block" aria-label="Private set">
+          <h2>Private set <span className="e8-chip mono" title="Sealed receipts — payers are counted via nullifiers, not addresses">sealed</span></h2>
+          <dl className="stats two">
+            <div><dt>Sealed receipts</dt><dd>{String(d.private.receipts)}</dd></div>
+            <div><dt>Sealed payers</dt><dd>{String(d.private.payers)}</dd></div>
+            <div><dt>Sealed reputation</dt><dd>{usd(d.private.reputation)}</dd></div>
+            <div><dt>Composed score</dt><dd>{usd(d.private.scoreTotal)}</dd></div>
+          </dl>
+          <ul className="sigs">
+            <li><span className="mono mute">PrivateReceipts · sibling contract</span> <a className="mono" href={`${EXPLORER}/address/${api.privateAddress}`} target="_blank" rel="noreferrer">{short(api.privateAddress)} ↗</a></li>
+          </ul>
+          <p className="hint">Payers in this set are sealed — each receipt is a commitment in a Merkle tree, counted once per payer through a nullifier. The same bond gates the composed score.</p>
+        </section>
+      )}
+
       {man && (
         <section className="block" aria-label="Agent identity">
           <h2>Agent identity {man.demo && <span className="e8-chip mono" title="Labeled sample identity — not a real operator">demo</span>}</h2>
