@@ -85,8 +85,17 @@ if (env.AUDITOR_KEY) {
   };
 }
 
+// POST /settle — the self-serve path: any payer signs a TransferWithAuthorization
+// and this wallet broadcasts it. The wallet must be in FACILITATORS or the
+// settled payment will never tally (verifyPayment requires tx.from in the set).
+const settlerKey = env.SETTLER_PRIVATE_KEY ?? env.FACILITATOR_PRIVATE_KEY;
+const settler = settlerKey ? makeClients({ chainId, rpcUrl, privateKey: settlerKey }).walletClient : null;
+if (settler && !facilitators.some((f) => f.toLowerCase() === settler.account.address.toLowerCase()))
+  console.warn(`settler ${settler.account.address} is not in FACILITATORS — settled payments will not tally`);
+if (settler) console.log(`self-serve settle enabled — broadcasting via ${settler.account.address}`);
+
 const ctx = {
-  publicClient, walletClient, chainId, audit,
+  publicClient, walletClient, chainId, audit, settler,
   tgentic: getAddress(tgentic), usdg: getAddress(usdg),
   policy, signers,
   facilitators: new Set(facilitators.map((a) => a.toLowerCase())),

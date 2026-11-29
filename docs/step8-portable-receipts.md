@@ -89,13 +89,20 @@ commitment into the tree, marks the nullifier and paymentRef, updates
 counts. Response returns the preimage fields (payer, agent, amount,
 rating, salt) — whoever holds them + the Merkle path carries the proof.
 
-Payer is hidden from every public observer; only the quorum sees the
-payment link. This is the business need (client list stays confidential)
-with **no new cryptography** — the trust assumption is the same quorum
-that already gates every write today. Requires the v3 policy (`Policy`
-in this repo now exposes `setPrivateReceipts` + `submitPrivateTally`);
-the gate stays inert without `PRIVATE_RECEIPTS_ADDRESS` +
-`PRIVATE_NULLIFIER_SALT`.
+Payer is hidden from every public observer *of the receipt* — and that
+scoping matters. The settlement itself (`Transfer(payer → agent)` in
+USDG) is a public event like any payment; anyone scanning transfers to
+an agent can see who paid. What Phase A seals is **which payments
+counted, at what rating, into what score** — the receipt layer, not the
+money trail. A payer who needs the payment link itself hidden must wait
+for Phase B (or use a settlement path where the economic payer is not
+the on-chain sender — an attested/relayed settlement is one of the open
+items). This is the business need (client list stays confidential at
+the reputation layer) with **no new cryptography** — the trust
+assumption is the same quorum that already gates every write today.
+Requires the v3 policy (`Policy` in this repo now exposes
+`setPrivateReceipts` + `submitPrivateTally`); the gate stays inert
+without `PRIVATE_RECEIPTS_ADDRESS` + `PRIVATE_NULLIFIER_SALT`.
 
 ### Phase B — hidden from everyone, including the quorum
 
@@ -172,15 +179,20 @@ Deployed on Robinhood Chain 4663: `PrivateReceipts`
 `0x40FD0a8E574da8Fc5dA82F289ae11cc8F12DA88A` (same 2-of-3 quorum).
 The gate answers `POST /tally/private`. One real receipt is already sealed.
 
-Three steps, and only step 3 is new for an existing payer:
+Three steps — none of them need to talk to us first:
 
-1. **Pay through a facilitator.** The gate requires the settlement tx's
-   `from` to be an approved facilitator — a direct `transfer` is rejected
-   (`NOT_FACILITATOR`). Approve the facilitator once; it settles with
-   `transferFrom(payer → agent, amount)`.
-2. **Sign the opt-in.** The payer signs a distinct domain — it cannot be a
-   replayed public-tally signature, and nobody can hide someone else's
-   payment without it:
+1. **Sign a payment authorization.** EIP-3009 `TransferWithAuthorization`
+   on USDG: `{from: payer, to: agent, value, validAfter, validBefore,
+   nonce}` under the token's EIP-712 domain.
+2. **POST it to `/settle`.** The gate's facilitator wallet broadcasts it —
+   the settlement lands with an approved `tx.from`, which is what
+   `verifyPayment` requires. Response: `{txHash}` once mined.
+   (Direct `transfer` still fails `NOT_FACILITATOR` — this endpoint is
+   the self-serve replacement for coordinating with a facilitator.)
+3. **Sign the opt-in + POST it.** With the real `txHash` in hand, the
+   payer signs the private-feedback domain — it cannot be a replayed
+   public-tally signature, and nobody can hide someone else's payment
+   without it:
 
    ```
    TGENTIC private feedback
@@ -190,14 +202,20 @@ Three steps, and only step 3 is new for an existing payer:
    rating: <1-5>
    ```
 
-3. **POST it.** `{agent, txHash, rating, signature}` → `/tally/private`.
-   The response carries `commitment` + `salt` — the preimage is the
-   carried half of the receipt. Keep it; the salt never touches the chain.
+   `{agent, txHash, rating, signature}` → `/tally/private`. The response
+   carries `commitment` + `salt` — the preimage is the carried half of
+   the receipt. Keep it; the salt never touches the chain.
 
-SDK shorthand — both SDKs build the byte-identical domain:
+SDK shorthand — the whole flow in one call:
 
 ```js
-// sdk/src/gate.js — chainId is fetched once from /health
+// sdk/src/gate.js — settles, waits for confirmations, files the receipt
+await gate.payAndRate({ agent, amount, rating }, payerWallet, { private: true });
+```
+
+Or the manual path if the payment already exists:
+
+```js
 await gate.tallyPrivate({ agent, txHash, rating }, payerWallet);
 ```
 

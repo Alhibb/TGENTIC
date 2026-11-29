@@ -7,6 +7,7 @@ import { assessAgent, computeFlags, DEFAULT_FROM_BLOCK, LOG_BLOCK_RANGE } from "
 import { handleMcp, MAX_BATCH } from "./mcp.js";
 import { manifestHash } from "./manifest.js";
 import { handleAudit, auditPrice, PRICE_TIERS } from "./audit.js";
+import { handleSettle } from "./settle.js";
 import { verifyViewGrant, decodeGrant } from "./grants.js";
 
 const MAX_BODY = 4096;
@@ -198,7 +199,7 @@ export function createServer(ctx, { allowedOrigin = "*", webDist = "", ratePerMi
 
     if (req.method === "OPTIONS") return send(204);
     if (req.method === "GET" && pathname === "/health")
-      return send(200, { ok: true, chainId: ctx.chainId, manifests: ctx.manifests?.byAgent?.size ?? 0 });
+      return send(200, { ok: true, chainId: ctx.chainId, manifests: ctx.manifests?.byAgent?.size ?? 0, usdg: ctx.usdg, settle: Boolean(ctx.settler ?? ctx.audit?.settler) });
     // Step 6: manifest index — every trusted tip in the store, so clients
     // (the dapp's directory) can resolve identities in one call.
     // Humans get the dapp page for the same data — raw JSON is for clients.
@@ -235,7 +236,7 @@ export function createServer(ctx, { allowedOrigin = "*", webDist = "", ratePerMi
     // Costly paths get an application-layer request budget — the chain sequences
     // first-come-first-served, so there is no fee market to lean on. Placed before
     // the handlers it covers: anything that returns earlier is intentionally free.
-    if ((req.method === "POST" && (pathname === "/tally" || pathname === "/tally/private")) || (req.method === "GET" && (pathname === "/risk" || pathname === "/agents" || pathname.startsWith("/agents/") || pathname.startsWith("/payers/") || pathname === "/audit/report" || pathname === "/audit/quote"))) {
+    if ((req.method === "POST" && (pathname === "/tally" || pathname === "/tally/private" || pathname === "/settle")) || (req.method === "GET" && (pathname === "/risk" || pathname === "/agents" || pathname.startsWith("/agents/") || pathname.startsWith("/payers/") || pathname === "/audit/report" || pathname === "/audit/quote"))) {
       if (!allow(clientIp(req), ratePerMinute)) return send(429, { error: "RATE_LIMITED", message: "Too many requests this minute." });
     }
 
@@ -487,11 +488,11 @@ export function createServer(ctx, { allowedOrigin = "*", webDist = "", ratePerMi
       return send(on ? 200 : 501, {
         endpoint: "/tally/private", method: "POST", enabled: on,
         contracts: on ? { privateReceipts: ctx.privateReceipts, privatePolicy: ctx.privatePolicy } : null,
-        hint: "POST {agent, txHash, rating, signature} — the payer's signature opts the receipt into the private set.",
+        hint: "POST {agent, txHash, rating, signature} — the payer's signature opts the receipt into the private set. No payment yet? POST an EIP-3009 TransferWithAuthorization to /settle first.",
       });
     }
 
-    if (req.method !== "POST" || (pathname !== "/tally" && pathname !== "/tally/private" && pathname !== "/mcp")) {
+    if (req.method !== "POST" || (pathname !== "/tally" && pathname !== "/tally/private" && pathname !== "/settle" && pathname !== "/mcp")) {
       if (webDist && req.method === "GET") return serveStatic(webDist, req.url, res);
       return send(404, { error: "NOT_FOUND" });
     }
@@ -525,6 +526,7 @@ export function createServer(ctx, { allowedOrigin = "*", webDist = "", ratePerMi
     }
 
     try {
+      if (pathname === "/settle") return send(200, await handleSettle(ctx, body));
       return send(200, pathname === "/tally/private" ? await handlePrivateTally(ctx, body) : await handleTally(ctx, body));
     } catch (e) {
       if (e instanceof GateError) return send(e.status, { error: e.code, message: e.message });

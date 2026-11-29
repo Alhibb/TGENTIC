@@ -43,6 +43,14 @@ const authTypes = {
   ],
 };
 
+/** The public feedback domain — the rating the payer signs after the payment
+ *  lands. Keep in lockstep with gate/src/core.js feedbackMessage. */
+export const feedbackMessage = ({ chainId, agent, txHash, rating }) =>
+  `TGENTIC feedback\nchain: ${chainId}\nagent: ${getAddress(agent.toLowerCase())}\ntx: ${txHash.toLowerCase()}\nrating: ${rating}`;
+
+const USDG_DOMAIN = { name: "Global Dollar", version: "1" };
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
 export function createGateClient({ gateUrl = DEFAULT_GATE, fetchImpl = fetch } = {}) {
   const base = gateUrl.replace(/\/+$/, "");
   const addr = (a) => {
@@ -105,6 +113,58 @@ export function createGateClient({ gateUrl = DEFAULT_GATE, fetchImpl = fetch } =
         method: "POST", headers: { "content-type": "application/json" },
         body: JSON.stringify({ agent, txHash, rating, signature }),
       });
+    },
+
+    /**
+     * Pay an agent and file the receipt in one call — the self-serve path,
+     * no facilitator coordination needed:
+     *   sign an EIP-3009 TransferWithAuthorization → POST /settle (the gate's
+     *   facilitator broadcasts it) → sign the rating → POST /tally.
+     * Pass { private: true } to file into the sealed set instead.
+     * walletClient: viem WalletClient bound to the paying account.
+     * Retries the tally while the payment's confirmations are still accruing.
+     */
+    async payAndRate({ agent, amount, rating }, walletClient, { private: priv = false, maxWaitMs = 120_000 } = {}) {
+      agent = addr(agent);
+      const payer = walletClient.account?.address;
+      if (!payer) throw new Error("Pass a walletClient bound to the paying account.");
+      api._health ??= await api.health();
+      const { chainId, usdg } = api._health;
+      const now = Math.floor(Date.now() / 1000);
+      const nonce = `0x${[...crypto.getRandomValues(new Uint8Array(32))].map((b) => b.toString(16).padStart(2, "0")).join("")}`;
+      const message = {
+        from: getAddress(payer), to: agent, value: BigInt(amount),
+        validAfter: BigInt(now - 60), validBefore: BigInt(now + 300), nonce,
+      };
+      const domain = { ...USDG_DOMAIN, chainId, verifyingContract: getAddress(usdg) };
+      const signature = walletClient.account?.signTypedData
+        ? await walletClient.account.signTypedData({ domain, types: authTypes, primaryType: "TransferWithAuthorization", message })
+        : await walletClient.signTypedData({ account: message.from, domain, types: authTypes, primaryType: "TransferWithAuthorization", message });
+      const { txHash } = await call("/settle", {
+        method: "POST", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ authorization: {
+          from: message.from, to: message.to, value: message.value.toString(),
+          validAfter: message.validAfter.toString(), validBefore: message.validBefore.toString(), nonce,
+        }, signature }),
+      });
+      const text = priv
+        ? privateFeedbackMessage({ chainId, agent, txHash, rating })
+        : feedbackMessage({ chainId, agent, txHash, rating });
+      const tallySig = walletClient.account?.signMessage
+        ? await walletClient.account.signMessage({ message: text })
+        : await walletClient.signMessage({ account: message.from, message: text });
+      const deadline = Date.now() + maxWaitMs;
+      for (;;) {
+        try {
+          return await call(priv ? "/tally/private" : "/tally", {
+            method: "POST", headers: { "content-type": "application/json" },
+            body: JSON.stringify({ agent, txHash, rating, signature: tallySig }),
+          });
+        } catch (e) {
+          if (e.status === 409 && e.body?.error === "NOT_CONFIRMED" && Date.now() < deadline) { await sleep(5000); continue; }
+          throw e;
+        }
+      }
     },
 
     health: () => call("/health"),

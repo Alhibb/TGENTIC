@@ -818,6 +818,73 @@ describe("gate", function () {
     expect(await code(core.handlePrivateTally(ctx, { agent: agent.address, txHash, rating: 5, signature: await otherW.signMessage({ message: core.privateFeedbackMessage({ chainId: ctx.chainId, agent: agent.address, txHash, rating: 5 }) }) }))).to.equal("BAD_SIGNATURE");
   });
 
+  it("self-serve: a payer settles their own EIP-3009 payment, then tallies it", async () => {
+    const settle = await import("../gate/src/settle.js");
+    const authUsdg = await ethers.deployContract("MockUSDG");
+    ctx.usdg = await authUsdg.getAddress();
+    ctx.settler = core.makeClients({ chainId: ctx.chainId, provider: network.provider, account: facil.address }).walletClient; // facil is already in the facilitator set
+    await authUsdg.transfer(payer.address, AMOUNT); // deployer funds the payer
+    const nonce = ethers.hexlify(ethers.randomBytes(32));
+    // Two clocks gate the window: the gate's cheap check uses wall time, the
+    // contract uses block.timestamp — EVM time runs ahead in this suite.
+    const wallNow = Math.floor(Date.now() / 1000);
+    const chainNow = Number((await ethers.provider.getBlock("latest")).timestamp);
+    const validAfter = BigInt(wallNow) - 7200n, validBefore = BigInt(chainNow) + 3600n;
+    const auth = {
+      from: payer.address, to: agent.address, value: AMOUNT.toString(),
+      validAfter: validAfter.toString(), validBefore: validBefore.toString(), nonce,
+    };
+    const signature = await payerW.signTypedData({
+      account: payer.address,
+      domain: { name: "Global Dollar", version: "1", chainId: ctx.chainId, verifyingContract: ctx.usdg },
+      types: { TransferWithAuthorization: [
+        { name: "from", type: "address" }, { name: "to", type: "address" }, { name: "value", type: "uint256" },
+        { name: "validAfter", type: "uint256" }, { name: "validBefore", type: "uint256" }, { name: "nonce", type: "bytes32" },
+      ] },
+      primaryType: "TransferWithAuthorization",
+      message: { from: payer.address, to: agent.address, value: AMOUNT, validAfter, validBefore, nonce },
+    });
+    const res = await settle.handleSettle(ctx, { authorization: auth, signature });
+    expect(res.txHash).to.match(/^0x[0-9a-f]{64}$/);
+    expect(res.payer).to.equal(payer.address);
+    // The settled tx tallies like every other facilitator payment — same gate.
+    const tally = await core.handleTally(ctx, { agent: agent.address, txHash: res.txHash, rating: 5, signature: await sign(payerW, res.txHash, 5) });
+    expect(tally.payer).to.equal(payer.address);
+    expect(await tm.reputation(agent.address)).to.equal(AMOUNT * 5n);
+    // The nonce is spent — the same authorization cannot settle twice.
+    expect(await code(settle.handleSettle(ctx, { authorization: auth, signature }))).to.equal("BAD_PAYMENT");
+  });
+
+  it("self-serve settle: cheap rejects before gas", async () => {
+    const settle = await import("../gate/src/settle.js");
+    const authUsdg = await ethers.deployContract("MockUSDG");
+    ctx.usdg = await authUsdg.getAddress();
+    ctx.settler = core.makeClients({ chainId: ctx.chainId, provider: network.provider, account: facil.address }).walletClient;
+    const nonce = ethers.hexlify(ethers.randomBytes(32));
+    const now = Math.floor(Date.now() / 1000);
+    const auth = {
+      from: payer.address, to: agent.address, value: AMOUNT.toString(),
+      validAfter: (now - 60).toString(), validBefore: (now + 300).toString(), nonce,
+    };
+    // A signature from the wrong key is an authorization we refuse to relay.
+    const badSig = await otherW.signTypedData({
+      account: other.address,
+      domain: { name: "Global Dollar", version: "1", chainId: ctx.chainId, verifyingContract: ctx.usdg },
+      types: { TransferWithAuthorization: [
+        { name: "from", type: "address" }, { name: "to", type: "address" }, { name: "value", type: "uint256" },
+        { name: "validAfter", type: "uint256" }, { name: "validBefore", type: "uint256" }, { name: "nonce", type: "bytes32" },
+      ] },
+      primaryType: "TransferWithAuthorization",
+      message: { from: payer.address, to: agent.address, value: AMOUNT, validAfter: now - 60, validBefore: now + 300, nonce },
+    });
+    expect(await code(settle.handleSettle(ctx, { authorization: auth, signature: badSig }))).to.equal("BAD_PAYMENT");
+    // An agent paying itself gets rejected before the relay.
+    expect(await code(settle.handleSettle(ctx, { authorization: { ...auth, to: payer.address }, signature: badSig }))).to.equal("SELF_PAYMENT");
+    // No settler configured — the endpoint stays off rather than half-working.
+    delete ctx.settler; delete ctx.audit;
+    expect(await code(settle.handleSettle(ctx, { authorization: auth, signature: badSig }))).to.equal("SETTLE_NOT_ENABLED");
+  });
+
   it("HTTP: /tally/private is 501 while the private layer is unconfigured, 400 on bad input when set", async () => {
     const server = srv.createServer(ctx).listen(0);
     await new Promise((r) => server.once("listening", r));

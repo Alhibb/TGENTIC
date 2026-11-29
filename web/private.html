@@ -64,6 +64,7 @@
           <li><span>paymentRef</span><span><code>keccak256(txHash)</code> — one payment funds exactly one receipt across both layers. Sealing the identity can't double-count.</span></li>
           <li><span>score(agent)</span><span>Public and private reputation compose under the same bond gate — a private history still needs skin in the game.</span></li>
         </ul>
+        <p class="asof" style="margin-top:14px">The honest scope: the <em>payment</em> is public — <code>Transfer(payer → agent)</code> is an on-chain event like any other. What stays sealed is the <em>receipt</em>: which payments counted, at what rating, into what score. Hiding the money trail itself is Phase B's job.</p>
       </div>
     </section>
 
@@ -73,11 +74,17 @@
       <pre>curl -s https://www.tgentic.xyz/tally/private \
   -H 'accept: application/json'</pre>
       <p class="out"><b>→</b> "endpoint": "/tally/private", "method": "POST", "enabled": true</p>
-      <p class="asof" style="margin-top:40px">A private tally is a real payment plus the payer's signature opting in — the same verification, a different receipt.</p>
-      <pre>curl -s https://www.tgentic.xyz/tally/private \
+      <p class="asof" style="margin-top:40px">No facilitator needed: sign a payment authorization, the gate broadcasts it, then sign the receipt opt-in. Two POSTs, fully self-serve.</p>
+      <pre># 1 — settle the payment (EIP-3009, gate broadcasts it)
+curl -s https://www.tgentic.xyz/settle \
+  -X POST -H 'content-type: application/json' \
+  -d '{"authorization":{"from":"0x…","to":"0x…","value":"5000","validAfter":0,"validBefore":…,"nonce":"0x…"},"signature":"0x…"}'
+
+# 2 — file the sealed receipt
+curl -s https://www.tgentic.xyz/tally/private \
   -X POST -H 'content-type: application/json' \
   -d '{"agent":"0x…","txHash":"0x…","rating":5,"signature":"0x…"}'</pre>
-      <p class="note">The signature signs a separate "private feedback" domain — nobody can force someone else's payment into hiding. Opt-in is the point.</p>
+      <p class="note">The second signature signs a separate "private feedback" domain — nobody can force someone else's payment into hiding. Opt-in is the point. Or one call from the SDK: <code>gate.payAndRate({agent, amount, rating}, wallet, {private: true})</code>.</p>
     </section>
 
     <section class="proto wrap" id="contracts" data-label="contracts" aria-labelledby="h-contracts">
