@@ -23,8 +23,8 @@ COPY gate/package.json gate/package-lock.json* ./gate/
 RUN cd gate && npm install --omit=dev
 COPY gate/src ./gate/src
 # Step 6: the gate serves the verified manifest store — main.js resolves
-# gate/manifests first, so this copy is the one the container actually reads.
-COPY gate/manifests ./gate/manifests
+# gate/manifests first, so the canonical repo-root store is copied there.
+COPY manifests ./gate/manifests
 # The gate's event detector consumes the canonical flags module from the SDK,
 # and the paid endpoint renders reports with the shared HTML template.
 COPY sdk/src/flags.js ./sdk/src/flags.js
