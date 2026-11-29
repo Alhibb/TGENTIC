@@ -4,8 +4,8 @@
 > the payer can stay hidden — without breaking what the tally counts.
 
 Status: Phase A is DEPLOYED on mainnet (chain 4663) —
-`PrivateReceipts 0x37C3D92DfD3BC075f8646f468F527ef6716BE5C1`,
-private `Policy 0x40FD0a8E574da8Fc5dA82F289ae11cc8F12DA88A`
+`PrivateReceipts 0xa5cdFAF12B9F4bAf7801f66aC2a8aCA032f28689`,
+private `Policy 0x280eb13a842d9A0a1c34a84c17Ed4Ca67C4eAC47`
 (deployments/4663-private.json); `POST /tally/private` is live.
 Phase B (ZK) remains design-stage. Open questions are marked
 OPEN — this document is honest about what is decided and what is not.
@@ -175,8 +175,8 @@ lookup — or a root checkpoint the agent carries). No gate, no RPC scan.
 ## 5.5 Filing a private tally — the payer's path (Phase A, live)
 
 Deployed on Robinhood Chain 4663: `PrivateReceipts`
-`0x37C3D92DfD3BC075f8646f468F527ef6716BE5C1` behind its own `Policy`
-`0x40FD0a8E574da8Fc5dA82F289ae11cc8F12DA88A` (same 2-of-3 quorum).
+`0xa5cdFAF12B9F4bAf7801f66aC2a8aCA032f28689` behind its own `Policy`
+`0x280eb13a842d9A0a1c34a84c17Ed4Ca67C4eAC47` (same 2-of-3 quorum).
 The gate answers `POST /tally/private`. One real receipt is already sealed.
 
 Three steps — none of them need to talk to us first:

@@ -1,0 +1,22 @@
+{
+  "chainId": 4663,
+  "line": "step8-private",
+  "rpc": "https://rpc.mainnet.chain.robinhood.com",
+  "privateReceipts": "0x37C3D92DfD3BC075f8646f468F527ef6716BE5C1",
+  "privatePolicy": "0x40FD0a8E574da8Fc5dA82F289ae11cc8F12DA88A",
+  "publicReceipts": "0x23537F09062134e6cfD8FF8D0a49b263D93bdB27",
+  "verifiers": [
+    "0xDac0E38a0Da3F8Acae12402D35CA203C7342FB2C",
+    "0x9188c48dD23C08796B95055E915A46eBF0738Da5",
+    "0x0416478379D1BcE57D1eF75d1E6A81FF3018F5B1"
+  ],
+  "threshold": 2,
+  "deployer": "0x5e287bdcef1cE5855864F1a251C8a3853bfC6982",
+  "deployTxs": {
+    "privateReceipts": "0x6fd9289de648e1c0ddbc01a2320283b3715611e161cf3e5fc66c6f7e16a50fbb",
+    "policy": "0xf5deb634e39a7aff28ce7a7fc6d92a9c685584c992a34b5ac53c7e25c310687d",
+    "wireReceipts": "0xea23dd45fb7ae92275f374d97d3cba80c01f669f6e109674d8bf09e5984003a2",
+    "wirePolicy": "0x0e6d23f27e7aff618b3b2995c3b6198fe076dcc13a53ee1fe65e297bab36ef44"
+  },
+  "status": "superseded by deployments/4663-private.json \u2014 pre-M1 slashDigest; immutable, abandoned, still readable on-chain"
+}
