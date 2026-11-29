@@ -71,3 +71,45 @@ may differ per chain; reputation portability across chains is a
   gate rejects; same hash on both → only the matching chain accepts.
 - `tools/exp-multichain.js` extended: assert the L1 check blocks the
   double-count scenario end-to-end.
+
+## Live decision — Base mainnet (8453), Step 10.4
+
+The design layers above hold; this section records what changed when the
+theory met a real chain.
+
+### Payment asset: USDC, not a wrapper
+
+On 4663 the payment asset is USDG (Robinhood-native). On Base the decision
+is **USDC `0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913`** — and the reason
+is structural, not cosmetic: USDC implements **native EIP-3009**, so
+`transferWithAuthorization` works unwrapped and the gate's existing
+`verifyPayment` path needs zero code changes — the change is config-shaped
+(`USDG_ADDRESS` env), the decision is not. Alternatives considered:
+EURC (thin liquidity), a wrapped USDG bridge (adds a trust assumption the
+receipts would then attest to — circular). Rejected.
+
+### Deployment shape
+
+`scripts/deploy-base-mainnet.js` deploys the **full stack** on chain 8453 —
+unlike the 4663 private line (which bolted onto an existing v2), Base gets
+Receipts + Policy + PrivateReceipts + private Policy in one shot, all
+write-once wired and verified on-chain in-script. Bond token defaults to
+USDC at the same 0.5-unit floor. One gate instance per chain per L3 —
+the Base gate is a separate process with its own verifier set, never a
+"global" gate.
+
+### What the L1/L2 checks mean here
+
+- L1 (gate asserts `tx.chainId === ctx.chainId`): covers a Base payment
+  hash replayed to the 4663 gate and vice versa — the tx itself declares
+  its chain.
+- L2 (chainId in receipt records): stays deferred — `Tallied` on 8453 and
+  4663 are separate event streams on separate contracts; any aggregator
+  keys by `(chainId, txHash)` per the SDK field already exposed.
+
+### Status
+
+Script and network config (`baseMainnet` in `hardhat.config.js`) are in
+the tree; `deployments/8453-private.json` is written only by a real deploy
+— the roadmap check stays pending until gas + key decisions land, which is
+the honest state of the world.

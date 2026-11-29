@@ -62,6 +62,43 @@ export function makeClients({ chainId, rpcUrl, provider, privateKey, account }) 
 }
 
 /** The message signed by the payer. Includes the chain ID so it cannot be replayed on another chain. */
+/** A remote verifier (docs/remote-verifier-protocol.md): same {address,
+ *  signMessage} shape as a local key, but signMessage POSTs the digest plus
+ *  the evidence context to POST /attest — the remote operator verifies
+ *  independently before signing. A refusal or timeout throws; the collect
+ *  step counts the signer absent, never lets one veto the quorum. */
+export function remoteSigner({ url, address, fetchImpl = fetch, timeoutMs = 5000 }) {
+  if (!url || !/^0x[0-9a-fA-F]{40}$/.test(address ?? "")) throw new Error("remoteSigner needs { url, address }.");
+  return {
+    address: getAddress(address), type: "remote", url,
+    async signMessage({ message }, context) {
+      const digest = typeof message === "string" ? message : message?.raw;
+      const res = await fetchImpl(`${String(url).replace(/\/+$/, "")}/attest`, {
+        method: "POST", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ version: 1, digest, context }),
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+      const body = await res.json().catch(() => null);
+      if (!res.ok || !body?.signature) throw new GateError("ATTEST_REFUSED", body?.reason ?? `remote signer ${address} refused`);
+      return body.signature;
+    },
+  };
+}
+
+/** Collect quorum signatures over a chain-computed digest: every signer gets
+ *  the digest plus the evidence context (remote signers need it to verify
+ *  independently); refusals count as absent, never as a veto. Returns pairs
+ *  sorted ascending by recovered address — what Policy._check requires. */
+export async function collectSignatures(ctx, digest, context) {
+  const settled = await Promise.all(ctx.signers.map(async (acc) => {
+    try { return { sig: await acc.signMessage({ message: { raw: digest } }, context), addr: acc.address }; }
+    catch { return null; }
+  }));
+  const pairs = settled.filter(Boolean);
+  pairs.sort((a, b) => (BigInt(a.addr) < BigInt(b.addr) ? -1 : BigInt(a.addr) > BigInt(b.addr) ? 1 : 0));
+  return pairs;
+}
+
 export const feedbackMessage = ({ chainId, agent, txHash, rating, manifestHash }) =>
   `TGENTIC feedback\nchain: ${chainId}\nagent: ${getAddress(agent)}\ntx: ${txHash.toLowerCase()}\nrating: ${rating}` +
   (manifestHash ? `\nmanifest: ${manifestHash.toLowerCase()}` : "");
@@ -170,9 +207,7 @@ export async function handleTally(ctx, body) {
     let pairs;
     if (ctx.policy) {
       const digest = await ctx.publicClient.readContract({ address: ctx.policy, abi: policyAbi, functionName: "tallyDigest", args: [getAddress(agent), payer, txHash, amount, rating] });
-      // Policy._check requires the signatures sorted ascending by recovered signer.
-      pairs = await Promise.all(ctx.signers.map(async (acc) => ({ sig: await acc.signMessage({ message: { raw: digest } }), addr: acc.address })));
-      pairs.sort((a, b) => (BigInt(a.addr) < BigInt(b.addr) ? -1 : BigInt(a.addr) > BigInt(b.addr) ? 1 : 0));
+      pairs = await collectSignatures(ctx, digest, { action: "tally", chainId: ctx.chainId, policy: ctx.policy, agent: getAddress(agent), payer, txHash, amount: amount.toString(), rating });
     }
     const hash = await serializeWrite(ctx, async () => {
       const tx = ctx.policy
@@ -234,8 +269,7 @@ export async function handlePrivateTally(ctx, body) {
     const nullifier = privateNullifier({ payer, agent, gateSalt: ctx.nullifierSalt });
 
     const digest = await ctx.publicClient.readContract({ address: ctx.privatePolicy, abi: policyAbi, functionName: "privateTallyDigest", args: [getAddress(agent), commitment, nullifier, paymentRef, amount, rating] });
-    let pairs = await Promise.all(ctx.signers.map(async (acc) => ({ sig: await acc.signMessage({ message: { raw: digest } }), addr: acc.address })));
-    pairs.sort((a, b) => (BigInt(a.addr) < BigInt(b.addr) ? -1 : BigInt(a.addr) > BigInt(b.addr) ? 1 : 0));
+    const pairs = await collectSignatures(ctx, digest, { action: "privateTally", chainId: ctx.chainId, policy: ctx.privatePolicy, agent: getAddress(agent), commitment, nullifier, paymentRef, amount: amount.toString(), rating });
 
     const hash = await serializeWrite(ctx, async () => {
       const tx = await ctx.walletClient.writeContract({

@@ -60,6 +60,15 @@ const proposalAbi = [
   ] },
 ];
 
+// Step 10.1: the outside world's verdict — ERC-8004 getSummary on the official
+// ReputationRegistry, filtered to our payer set (the spec's clientAddresses).
+const reputation8004Abi = [
+  { type: "function", name: "getSummary", stateMutability: "view", inputs: [
+    { name: "agentId", type: "uint256" }, { name: "clientAddresses", type: "address[]" },
+    { name: "tag1", type: "string" }, { name: "tag2", type: "string" }],
+    outputs: [{ name: "count", type: "uint64" }, { name: "summaryValue", type: "int128" }, { name: "summaryValueDecimals", type: "uint8" }] },
+];
+
 const policiesOf = (ctx) => [...new Set([ctx.policy, ctx.privatePolicy].filter(Boolean).map((a) => a.toLowerCase()))];
 
 /** proposals(id) on one policy; null when the id doesn't exist or the
@@ -100,12 +109,29 @@ async function agentRow(ctx, agent, mine) {
   ]);
   const risk = computeFlags(mine, agent);
   const manifest = ctx.manifests?.byAgent?.get(agent.toLowerCase());
+  // Step 10.1: the outside world's verdict — this agent's ERC-8004 getSummary
+  // filtered to our payer set (the spec's clientAddresses allowlist). Labeled
+  // `external`, unverified by our quorum, never merged into the TGENTIC score.
+  let external = null;
+  const agentId = ctx.erc8004?.agentIds?.get(agent.toLowerCase());
+  if (ctx.erc8004 && agentId != null) {
+    try {
+      const clients = [...new Set(mine.map((l) => l.payer.toLowerCase()))];
+      const [count, summaryValue, decimals] = await ctx.publicClient.readContract({
+        address: ctx.erc8004.registry, abi: reputation8004Abi, functionName: "getSummary",
+        args: [BigInt(agentId), clients, "", ""],
+      });
+      external = { agentId, registry: ctx.erc8004.registry, feedbackCount: Number(count), summaryValue: summaryValue.toString(), summaryValueDecimals: Number(decimals), clientFilter: "tgentic-payers", unverified: true };
+    } catch { external = { agentId, registry: ctx.erc8004.registry, error: "read_failed" }; }
+  }
+
   return {
     agent: getAddress(agent),
     score: score.toString(), reputation: reputation.toString(),
     receipts: receipts.toString(), payers: payers.toString(), bond: bond.toString(),
     counted: score > 0n, flagged: risk.flagged, flags: risk.flags,
     ...(priv ? { private: priv } : {}),
+    ...(external ? { external } : {}),
     ...(manifest ? { name: manifest.name, manifestVerified: true } : {}),
   };
 }
@@ -296,7 +322,7 @@ export function createServer(ctx, { allowedOrigin = "*", webDist = "", ratePerMi
     // Costly paths get an application-layer request budget — the chain sequences
     // first-come-first-served, so there is no fee market to lean on. Placed before
     // the handlers it covers: anything that returns earlier is intentionally free.
-    if ((req.method === "POST" && (pathname === "/tally" || pathname === "/tally/private" || pathname === "/settle")) || (req.method === "GET" && (pathname === "/risk" || pathname === "/agents" || pathname.startsWith("/agents/") || pathname.startsWith("/payers/") || pathname === "/audit/report" || pathname === "/audit/quote" || pathname === "/disputes" || pathname.startsWith("/disputes/")))) {
+    if ((req.method === "POST" && (pathname === "/tally" || pathname === "/tally/private" || pathname === "/settle")) || (req.method === "GET" && (pathname === "/risk" || pathname === "/agents" || pathname.startsWith("/agents/") || pathname.startsWith("/payers/") || pathname === "/audit/report" || pathname === "/audit/quote" || pathname === "/disputes" || pathname.startsWith("/disputes/") || pathname.startsWith("/erc8004/feedback/")))) {
       if (!allow(clientIp(req), ratePerMinute)) return send(429, { error: "RATE_LIMITED", message: "Too many requests this minute." });
     }
 
@@ -413,7 +439,7 @@ export function createServer(ctx, { allowedOrigin = "*", webDist = "", ratePerMi
 
     // One proposal, fully resolved: on-chain state plus the lifecycle events —
     // the defense the accused filed and the ruling the quorum published.
-    if (req.method === "GET" && pathname.startsWith("/disputes/")) {
+    if (req.method === "GET" && pathname.startsWith("/disputes/") && !pathname.includes("/evidence")) {
       const raw = decodeSeg(pathname.slice("/disputes/".length));
       if (raw === null || !/^\d+$/.test(raw)) return send(400, { error: "BAD_INPUT", message: "Send a numeric proposal id: /disputes/0" });
       const id = BigInt(raw);
@@ -434,6 +460,86 @@ export function createServer(ctx, { allowedOrigin = "*", webDist = "", ratePerMi
       } catch (e) {
         console.error("dispute lookup failed:", e?.shortMessage ?? e?.message ?? e);
         return send(500, { error: "INTERNAL", message: "The dispute lookup failed." });
+      }
+    }
+
+    // Step 9.4: the evidence docket for one proposal. The public parts are
+    // free; a registered dispute auditor carrying a payer-signed viewing
+    // grant gets a marked delegated read of that payer's trail to the
+    // accused — read the evidence, control nothing.
+    if (req.method === "GET" && /^\/disputes\/\d+\/evidence$/.test(pathname)) {
+      const id = BigInt(pathname.split("/")[2]);
+      try {
+        for (const policy of policiesOf(ctx)) {
+          const p = await readProposal(ctx, policy, id);
+          if (!p) continue;
+          const row = proposalRow(ctx, policy, id, p);
+          const [opened, resolved] = await Promise.all([
+            ctx.publicClient.getLogs({ address: policy, events: [disputeOpenedEvent], args: { proposalId: id }, fromBlock: ctx.detectFromBlock ?? DEFAULT_FROM_BLOCK, blockRange: LOG_BLOCK_RANGE }),
+            ctx.publicClient.getLogs({ address: policy, events: [disputeResolvedEvent], args: { proposalId: id }, fromBlock: ctx.detectFromBlock ?? DEFAULT_FROM_BLOCK, blockRange: LOG_BLOCK_RANGE }),
+          ]);
+          row.evidence = {
+            accusation: p.evidenceHash,
+            defense: opened.length ? { disputeEvidence: opened[0].args.disputeEvidence, txHash: opened[0].transactionHash } : null,
+            ruling: resolved.length ? { upheld: resolved[0].args.upheld, rationaleHash: resolved[0].args.rationaleHash, txHash: resolved[0].transactionHash } : null,
+          };
+          // Delegated read: ?payer=&viewer=&grant=<b64>. The viewer must be a
+          // registered dispute auditor AND the grant must verify payer→viewer.
+          const q = new URL(req.url, "https://x").searchParams;
+          if (q.get("viewer") || q.get("grant") || q.get("payer")) {
+            const viewer = q.get("viewer") ?? "", payer = q.get("payer") ?? "";
+            const auditors = ctx.disputeAuditors ?? new Set();
+            const verdict = /^0x[0-9a-fA-F]{40}$/.test(viewer) && /^0x[0-9a-fA-F]{40}$/.test(payer)
+              ? (auditors.has(viewer.toLowerCase())
+                  ? await verifyViewGrant(decodeGrant(q.get("grant")), { payer, viewer })
+                  : { valid: false, reason: "unregistered_auditor" })
+              : { valid: false, reason: "malformed_grant" };
+            if (verdict.valid) {
+              const logs = await ctx.publicClient.getLogs({ address: ctx.tgentic, events: talliedEvents, args: { agent: p.agent, payer: getAddress(payer.toLowerCase()) }, fromBlock: ctx.detectFromBlock ?? DEFAULT_FROM_BLOCK, blockRange: LOG_BLOCK_RANGE });
+              row.delegatedRead = {
+                valid: true, payer: getAddress(payer.toLowerCase()), viewer: verdict.grant.viewer,
+                expiresAt: verdict.grant.expiresAt,
+                receipts: logs.map((l) => ({ amount: l.args.amount.toString(), rating: Number(l.args.rating), txHash: l.args.txHash, blockNumber: l.blockNumber.toString(), tallyTx: l.transactionHash })),
+              };
+            } else {
+              row.delegatedRead = { valid: false, reason: verdict.reason };
+            }
+          }
+          return send(200, row);
+        }
+        return send(404, { error: "NOT_FOUND", message: "No proposal with that id on a wired policy." });
+      } catch (e) {
+        console.error("dispute evidence failed:", e?.shortMessage ?? e?.message ?? e);
+        return send(500, { error: "INTERNAL", message: "The dispute evidence read failed." });
+      }
+    }
+
+    // Step 10.1: per-receipt feedback files for ERC-8004 giveFeedback —
+    // feedbackURI points here; the file carries proofOfPayment{from,to,
+    // chainId,txHash} — the field the spec built for payment-proven feedback.
+    // {index} is the payer's n-th receipt to that agent in Tallied order.
+    if (req.method === "GET" && pathname.startsWith("/erc8004/feedback/")) {
+      const seg = pathname.slice("/erc8004/feedback/".length).replace(/\.json$/i, "").split("/").map(decodeSeg);
+      const [agent, payer, idx] = seg;
+      if (seg.length !== 3 || !agent || !payer || !/^0x[0-9a-fA-F]{40}$/.test(agent) || !/^0x[0-9a-fA-F]{40}$/.test(payer) || !/^\d+$/.test(idx ?? ""))
+        return send(400, { error: "BAD_INPUT", message: "Shape: /erc8004/feedback/{agent}/{payer}/{index}.json" });
+      const a = getAddress(agent.toLowerCase()), p = getAddress(payer.toLowerCase());
+      try {
+        const logs = await ctx.publicClient.getLogs({ address: ctx.tgentic, events: talliedEvents, args: { agent: a, payer: p }, fromBlock: ctx.detectFromBlock ?? DEFAULT_FROM_BLOCK, blockRange: LOG_BLOCK_RANGE });
+        const l = logs[Number(idx)];
+        if (!l) return send(404, { error: "NOT_FOUND", message: "No such receipt on this pair." });
+        return send(200, {
+          type: "erc-8004-feedback/1",
+          agentRegistry: `eip155:${ctx.chainId}:0x8004A169FB4a3325136EB29fA0ceB6D2e539a432`,
+          clientAddress: p,
+          proofOfPayment: { fromAddress: p, toAddress: a, chainId: String(ctx.chainId), txHash: l.args.txHash },
+          receipt: { amount: l.args.amount.toString(), rating: Number(l.args.rating), blockNumber: l.blockNumber.toString(), tallyTx: l.transactionHash },
+          source: "tgentic",
+          verifiedBy: "quorum-attested tally — see docs/erc-8004-integration.md",
+        });
+      } catch (e) {
+        console.error("feedback file failed:", e?.shortMessage ?? e?.message ?? e);
+        return send(500, { error: "INTERNAL", message: "The feedback file read failed." });
       }
     }
 

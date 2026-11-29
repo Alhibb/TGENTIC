@@ -195,3 +195,62 @@ now also readable through any ERC-8004 client.
 Remaining polish (tracked separately): SDK helpers (`registerAgent`,
 `feedbackCalldata`) and dapp links to agentIds. The on-chain integration
 itself is complete and public.
+
+## Bridge operation — cadence + runbook (Step 10.1)
+
+`agents/erc8004-bridge/` is the standing service version of the one-off
+backfill: it tails `Tallied` on a cadence and converts each new receipt
+into a `giveFeedback` call.
+
+### Spec constraint that shapes it
+
+`giveFeedback` must be called by the **clientAddress (the payer) itself** —
+the spec has no meta-transaction path. So the bridge operates per payer in
+two modes:
+
+- **Auto-submit** — the payer's key is configured (`PAYER_PRIVATE_KEYS`):
+  the bridge signs and sends `giveFeedback` directly.
+- **Prepare-only** — payer not configured: the bridge emits a fully-formed
+  `{to, data, feedbackURI}` entry into `state.pending`; that payer signs and
+  submits it themselves (their SDK or wallet). Nothing is faked — a feedback
+  entry that never gets payer-signed simply never exists on-chain.
+
+### Cadence decision
+
+- **Poll every 60s** (`BRIDGE_INTERVAL_MS`), one `getLogs` window per tick,
+  durable `fromBlock` cursor in `BRIDGE_STATE_FILE`.
+- **No batching** — `giveFeedback` has no batch variant in the spec, and
+  each call is a separate on-chain record anyway. Volume is low (receipts
+  arrive at payment pace), so per-receipt submission is the correct cost
+  model: ~50k gas per feedback at mainnet prices is negligible against the
+  payment it mirrors.
+- A bad tick (RPC down, feedback file unreachable) logs and skips — the
+  cursor does not advance past unprocessed logs, so nothing is dropped.
+
+### Runbook
+
+```bash
+cd agents/erc8004-bridge && npm install
+RPC_URL=… CHAIN_ID=4663 RECEIPTS_ADDRESS=0x2353… \
+  GATE_BASE=https://gate.tgentic.xyz \
+  AGENT_IDS_FILE=../../manifests/erc8004/agent-ids.json \
+  PAYER_PRIVATE_KEYS=0x…        # only payers WE operate
+  npm start
+```
+
+- `state.pending` is the operator's to-review queue — entries are complete
+  transactions a payer can claim and submit. Ship them via the payer's SDK.
+- New agent → register on the IdentityRegistry, add to `agent-ids.json`,
+  restart. Receipts tallied before registration are skipped
+  (`no-erc8004-registration`) — backfill them with the one-off tool.
+- The feedback file is fetched and hashed at prepare-time; if the gate is
+  down the entry is skipped, not signed blind.
+
+### Reading the other direction (10.1d — the "vice versa")
+
+`GET /agents/{addr}` on the gate now carries an `external` block: the
+agent's `getSummary` on the official ReputationRegistry filtered to our
+payer set (`clientAddresses`). It is labeled `unverified: true` — it is
+the outside world's verdict, readable alongside ours, never merged into
+the TGENTIC score. Registrations live in `manifests/erc8004/agent-ids.json`
+(outside the manifest loader's scan path).

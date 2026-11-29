@@ -1,0 +1,12 @@
+{
+  "name": "tgentic-erc8004-bridge",
+  "version": "1.0.0",
+  "description": "Tallied receipts → ERC-8004 giveFeedback on the official ReputationRegistry (docs/erc-8004-integration.md).",
+  "type": "module",
+  "scripts": {
+    "start": "node src/main.js"
+  },
+  "dependencies": {
+    "viem": "^2.58.1"
+  }
+}

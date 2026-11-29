@@ -94,6 +94,11 @@ if (settler && !facilitators.some((f) => f.toLowerCase() === settler.account.add
   console.warn(`settler ${settler.account.address} is not in FACILITATORS — settled payments will not tally`);
 if (settler) console.log(`self-serve settle enabled — broadcasting via ${settler.account.address}`);
 
+const manifestsDir = [env.MANIFESTS_DIR,
+  new URL("../manifests/", import.meta.url).pathname,   // gate/manifests
+  new URL("../../manifests/", import.meta.url).pathname] // repo manifests/
+  .find((d) => d && fs.existsSync(d));
+
 const ctx = {
   publicClient, walletClient, chainId, audit, settler,
   tgentic: getAddress(tgentic), usdg: getAddress(usdg),
@@ -109,17 +114,25 @@ const ctx = {
   privateReceipts: env.PRIVATE_RECEIPTS_ADDRESS ? getAddress(env.PRIVATE_RECEIPTS_ADDRESS) : null,
   privatePolicy: env.PRIVATE_POLICY_ADDRESS ? getAddress(env.PRIVATE_POLICY_ADDRESS) : null,
   nullifierSalt: env.PRIVATE_NULLIFIER_SALT ? keccak256(toBytes(env.PRIVATE_NULLIFIER_SALT)) : null,
+  // Step 9.4: registered dispute auditors — addresses a payer may delegate
+  // evidence reads to via a viewing grant. Registration alone sees nothing;
+  // each read still needs a grant signed by the evidence owner.
+  disputeAuditors: new Set((env.DISPUTE_AUDITORS || "").split(",").map((a) => a.trim().toLowerCase()).filter((a) => /^0x[0-9a-f]{40}$/.test(a))),
   inflight: new Set(),
   // Step 6: verified manifests loaded once. Candidates cover both layouts:
   // repo-root manifests/ (dev) and gate/manifests/ (Railway deploys gate/ as
   // the service root). resolveManifests() drops everything after a gap or an
   // unauthorized signer, so what lands here is the trusted tip only.
-  manifests: await loadManifestStore(
-    [env.MANIFESTS_DIR,
-     new URL("../manifests/", import.meta.url).pathname,   // gate/manifests
-     new URL("../../manifests/", import.meta.url).pathname] // repo manifests/
-      .find((d) => d && fs.existsSync(d))
-  ),
+  // Step 10.1: the outside world's verdict — ERC-8004 getSummary per agent,
+  // labeled external and never merged into the TGENTIC score. agentIds map
+  // lives at <manifestsDir>/erc8004/agent-ids.json ({address: agentId}).
+  erc8004: (() => {
+    const f = manifestsDir && fs.existsSync(`${manifestsDir}/erc8004/agent-ids.json`)
+      ? JSON.parse(fs.readFileSync(`${manifestsDir}/erc8004/agent-ids.json`, "utf8")) : {};
+    const agentIds = new Map(Object.entries(f).map(([a, id]) => [a.toLowerCase(), Number(id)]));
+    return agentIds.size ? { registry: getAddress(env.ERC8004_REPUTATION_REGISTRY ?? "0x8004BAa17C55a88189AE136b182e5fdA19dE9b63"), agentIds } : null;
+  })(),
+  manifests: await loadManifestStore(manifestsDir),
 };
 
 // Step 8 sanity: a configured private layer must be the one the policy wired.

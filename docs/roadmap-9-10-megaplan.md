@@ -12,14 +12,27 @@ python3 tools/roadmap.py --full   # include slow checks (hardhat test, unittest)
 The task list is embedded in `tools/roadmap.py` (single source of truth
 for the checks); this doc carries the design rationale behind them.
 
-**Done so far:** the M1 slash-hardening prerequisite (`submitSlash` binds
-`keccak256(reason)` into the digest, `slashNonce` makes each signed
-decision single-use, the private layer is wiped too — deployed on the v4
-private layer at `PrivateReceipts 0xa5cdFAF12B9F4bAf7801f66aC2a8aCA032f28689`
-/ `Policy 0x280eb13a842d9A0a1c34a84c17Ed4Ca67C4eAC47`), and the
-two-phase dispute flow itself (`proposeSlash → 72h window →
-finalizeSlash`, `openDispute` agent-only, `resolveDispute` m-of-n —
-in the tree, awaiting the next Policy deploy).
+**Done so far:** 23/29 verified by `tools/roadmap.py` (the 5 `skip` rows
+are test-command checks that pass under `--full`). Shipped and in the
+tree — the M1 slash-hardening prerequisite (deployed on v4:
+`PrivateReceipts 0xa5cdFAF12B9F4bAf7801f66aC2a8aCA032f28689` /
+`Policy 0x280eb13a842d9A0a1c34a84c17Ed4Ca67C4eAC47`); **all of Step 9's
+source work**: two-phase disputes in Policy (`proposeSlash → 72h →
+finalizeSlash`, agent-only `openDispute`, m-of-n `resolveDispute`), the
+public `GET /disputes` docket + grant-gated `/disputes/{id}/evidence`
+auditor read, the remote-verifier protocol + reference service
+(`agents/verifier/`, `POST /attest`), gate-side `remoteSigner` with
+refusal tolerance, and all spec docs; **most of Step 10**:
+`/erc8004/feedback/{agent}/{payer}/{index}.json` with `proofOfPayment`,
+the `agents/erc8004-bridge/` service (prepare-or-submit per the spec's
+payer-signs constraint), the `external` getSummary block on agent reads,
+`trustCheck` in both SDKs, the receipts EIP draft, and the Base deploy
+script + asset decision (USDC 8453).
+
+**Still pending:** `10.4c` — the actual Base mainnet deploy (real funds +
+key decision, not automatable) — and the **v5 redeploy** that puts the
+dispute flow on-chain (all Step-9 contract work is source-level until
+then).
 
 ---
 

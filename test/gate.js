@@ -1111,4 +1111,192 @@ describe("gate", function () {
       delete ctx.policy;
     }
   });
+
+  it("HTTP: /disputes/<id>/evidence — public docket + auditor delegated read", async () => {
+    const grants = await import("../gate/src/grants.js");
+    const receipts = await ethers.deployContract("Receipts", [await usdg.getAddress(), 0n]);
+    const policy = await ethers.deployContract("Policy", [await receipts.getAddress(), [gate.address, facil.address, payer.address], 2n]);
+    await receipts.setPolicy(await policy.getAddress());
+    // fully v2: tallies write through the policy onto this Receipts — the same
+    // contract the evidence read scans, and where proposals live
+    const chainId = Number((await ethers.provider.getNetwork()).chainId);
+    const signerLike = (s) => {
+      const wc = core.makeClients({ chainId, provider: network.provider, account: s.address }).walletClient;
+      return { address: s.address, signMessage: (msg) => wc.signMessage({ account: s.address, ...msg }) };
+    };
+    ctx.tgentic = await receipts.getAddress();
+    ctx.policy = await policy.getAddress();
+    ctx.signers = [gate, facil].map(signerLike);
+    ctx.detectFromBlock = 0n;
+    ctx.disputeAuditors = new Set([other.address.toLowerCase()]); // 'other' is the registered auditor
+
+    const signed = async (digest, signers) => {
+      const bytes = ethers.getBytes(digest);
+      const pairs = await Promise.all(signers.map(async (s) => {
+        const sig = await s.signMessage(bytes);
+        return { sig, addr: ethers.verifyMessage(bytes, sig) };
+      }));
+      pairs.sort((a, b) => BigInt(a.addr) < BigInt(b.addr) ? -1 : 1);
+      return pairs.map((p) => p.sig);
+    };
+    const evidence = ethers.id("evidence: wash trading pattern");
+    const sigs = await signed(await policy.proposalDigest(agent.address, 100n, ethers.id("wash trading"), evidence), [gate, facil]);
+    await policy.proposeSlash(agent.address, 100n, "wash trading", evidence, sigs);
+    // the payer's trail to the accused — what a delegated auditor would inspect
+    const txHash = await pay();
+    await core.handleTally(ctx, { agent: agent.address, txHash, rating: 1, signature: await sign(payerW, txHash, 1) });
+
+    const server = srv.createServer(ctx).listen(0);
+    await new Promise((r) => server.once("listening", r));
+    const base = `http://127.0.0.1:${server.address().port}`;
+    try {
+      // public part — accusation hash, no grant needed
+      const free = await (await fetch(`${base}/disputes/0/evidence`)).json();
+      expect(free.evidence.accusation).to.equal(evidence);
+      expect(free.evidence.defense).to.equal(null);
+      expect(free.delegatedRead).to.equal(undefined);
+
+      // the accused files a defense — it joins the docket
+      const defense = ethers.id("defense doc");
+      await policy.connect(agent).openDispute(0, defense);
+      expect((await (await fetch(`${base}/disputes/0/evidence`)).json()).evidence.defense.disputeEvidence).to.equal(defense);
+
+      // a payer delegates a read to the registered auditor
+      const mk = (a) => core.makeClients({ chainId: ctx.chainId, provider: network.provider, account: a }).walletClient;
+      const expiresAt = Math.floor(Date.now() / 1000) + 3600;
+      const grant = await grants.signViewGrant(mk(payer.address), { payer: payer.address, viewer: other.address, expiresAt });
+      const q = `payer=${payer.address}&viewer=${other.address}&grant=${grants.encodeGrant(grant)}`;
+      const delegated = await (await fetch(`${base}/disputes/0/evidence?${q}`)).json();
+      expect(delegated.delegatedRead.valid).to.equal(true);
+      expect(delegated.delegatedRead.receipts).to.have.lengthOf(1);
+      expect(delegated.delegatedRead.receipts[0].txHash).to.equal(txHash);
+
+      // an unregistered viewer gets nothing, even with a valid grant to them
+      const badViewer = await grants.signViewGrant(mk(payer.address), { payer: payer.address, viewer: gate.address, expiresAt });
+      const q2 = `payer=${payer.address}&viewer=${gate.address}&grant=${grants.encodeGrant(badViewer)}`;
+      expect((await (await fetch(`${base}/disputes/0/evidence?${q2}`)).json()).delegatedRead.reason).to.equal("unregistered_auditor");
+
+      // an expired grant is refused
+      const stale = await grants.signViewGrant(mk(payer.address), { payer: payer.address, viewer: other.address, expiresAt: Math.floor(Date.now() / 1000) - 60 });
+      const q3 = `payer=${payer.address}&viewer=${other.address}&grant=${grants.encodeGrant(stale)}`;
+      expect((await (await fetch(`${base}/disputes/0/evidence?${q3}`)).json()).delegatedRead.reason).to.equal("grant_expired");
+
+      // a grant signed by the wrong party fails signature recovery
+      const forged = await grants.signViewGrant(mk(agent.address), { payer: payer.address, viewer: other.address, expiresAt });
+      const q4 = `payer=${payer.address}&viewer=${other.address}&grant=${grants.encodeGrant(forged)}`;
+      expect((await (await fetch(`${base}/disputes/0/evidence?${q4}`)).json()).delegatedRead.valid).to.equal(false);
+
+      expect((await fetch(`${base}/disputes/9/evidence`)).status).to.equal(404);
+    } finally {
+      server.close();
+      delete ctx.policy;
+      delete ctx.disputeAuditors;
+    }
+  });
+
+  it("HTTP: /erc8004/feedback serves the per-receipt proofOfPayment file", async () => {
+    ctx.detectFromBlock = 0n;
+    const txHash = await pay();
+    await core.handleTally(ctx, { agent: agent.address, txHash, rating: 4, signature: await sign(payerW, txHash, 4) });
+    const server = srv.createServer(ctx).listen(0);
+    await new Promise((r) => server.once("listening", r));
+    const base = `http://127.0.0.1:${server.address().port}`;
+    try {
+      const f = await (await fetch(`${base}/erc8004/feedback/${agent.address}/${payer.address}/0.json`)).json();
+      expect(f.type).to.equal("erc-8004-feedback/1");
+      expect(f.proofOfPayment.fromAddress).to.equal(payer.address);
+      expect(f.proofOfPayment.toAddress).to.equal(agent.address);
+      expect(f.proofOfPayment.chainId).to.equal(String(ctx.chainId));
+      expect(f.proofOfPayment.txHash).to.equal(txHash);
+      expect(f.receipt.rating).to.equal(4);
+      // edges: no such index → 404, malformed shape → 400
+      expect((await fetch(`${base}/erc8004/feedback/${agent.address}/${payer.address}/9.json`)).status).to.equal(404);
+      expect((await fetch(`${base}/erc8004/feedback/${agent.address}/nope/0.json`)).status).to.equal(400);
+      expect((await fetch(`${base}/erc8004/feedback/${agent.address}`)).status).to.equal(400);
+    } finally {
+      server.close();
+    }
+  });
+
+  it("remote verifier: the gate collects an independent operator's signature over /attest", async () => {
+    const { privateKeyToAccount, generatePrivateKey } = await import("viem/accounts");
+    const { createServer } = await import("../agents/verifier/src/app.js");
+    const remoteAccount = privateKeyToAccount(generatePrivateKey());
+    const receipts = await ethers.deployContract("Receipts", [await usdg.getAddress(), 0n]);
+    const policy = await ethers.deployContract("Policy", [await receipts.getAddress(), [gate.address, remoteAccount.address, payer.address], 2n]);
+    await receipts.setPolicy(await policy.getAddress());
+
+    const chainId = Number((await ethers.provider.getNetwork()).chainId);
+    const mk = (a) => core.makeClients({ chainId, provider: network.provider, account: a });
+    // the verifier's own read path — its own RPC in production, the same hardhat node here
+    const vserver = createServer({
+      account: remoteAccount, publicClient: mk(remoteAccount.address).publicClient,
+      policy: await policy.getAddress(), usdg: await usdg.getAddress(),
+      facilitators: new Set([facil.address.toLowerCase()]),
+    }).listen(0);
+    await new Promise((r) => vserver.once("listening", r));
+    const vbase = `http://127.0.0.1:${vserver.address().port}`;
+
+    const signerLike = (s) => {
+      const wc = mk(s.address).walletClient;
+      return { address: s.address, signMessage: (msg) => wc.signMessage({ account: s.address, ...msg }) };
+    };
+    const v2ctx = {
+      ...ctx, tgentic: await receipts.getAddress(), policy: await policy.getAddress(),
+      // one local key + one remote operator — the quorum mixes both
+      signers: [signerLike(gate), core.remoteSigner({ url: vbase, address: remoteAccount.address })],
+    };
+    try {
+      const txHash = await pay();
+      const res = await core.handleTally(v2ctx, { agent: agent.address, txHash, rating: 4, signature: await sign(payerW, txHash, 4) });
+      expect(res.payer).to.equal(payer.address);
+      expect(await receipts.reputation(agent.address)).to.equal(AMOUNT * 4n); // landed with the remote sig
+
+      // a context the verifier cannot verify is refused, not signed — no blind signing
+      const bad = await fetch(`${vbase}/attest`, {
+        method: "POST", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ version: 1, digest: ethers.id("x"), context: { action: "tally", chainId, policy: await policy.getAddress(), agent: agent.address, payer: payer.address, txHash: ethers.id("nonexistent"), amount: "100", rating: 4 } }),
+      });
+      expect((await bad.json()).refused).to.equal(true);
+
+      // a remote signer that refuses counts as absent — the quorum falls short, no crash
+      const downCtx = { ...v2ctx, signers: [core.remoteSigner({ url: vbase, address: remoteAccount.address }), core.remoteSigner({ url: "http://127.0.0.1:1", address: payer.address })] };
+      const txHash2 = await pay();
+      const out = await core.handleTally(downCtx, { agent: agent.address, txHash: txHash2, rating: 3, signature: await sign(payerW, txHash2, 3) }).catch((e) => e);
+      expect(out.tallyTx).to.equal(undefined); // under threshold → the contract refused it
+    } finally {
+      vserver.close();
+    }
+  });
+
+  it("HTTP: agent rows carry the ERC-8004 external verdict, labeled and unmerged", async () => {
+    ctx.detectFromBlock = 0n;
+    const txHash = await pay();
+    await core.handleTally(ctx, { agent: agent.address, txHash, rating: 5, signature: await sign(payerW, txHash, 5) });
+    ctx.erc8004 = { registry: other.address, agentIds: new Map([[agent.address.toLowerCase(), 26666]]) };
+    // stub the registry read — getSummary returns (count, value, decimals)
+    const realClient = ctx.publicClient;
+    ctx.publicClient = new Proxy(realClient, {
+      get: (t, k) => k === "readContract"
+        ? (a) => a.functionName === "getSummary" ? Promise.resolve([3n, 80n, 0n]) : t.readContract(a)
+        : t[k],
+    });
+    const server = srv.createServer(ctx).listen(0);
+    await new Promise((r) => server.once("listening", r));
+    const base = `http://127.0.0.1:${server.address().port}`;
+    try {
+      const row = await (await fetch(`${base}/agents/${agent.address}`)).json();
+      expect(row.external.agentId).to.equal(26666);
+      expect(row.external.feedbackCount).to.equal(3);
+      expect(row.external.summaryValue).to.equal("80");
+      expect(row.external.unverified).to.equal(true);       // labeled
+      expect(row.score).to.equal((AMOUNT * 5n).toString());  // TGENTIC score unchanged — never merged
+      // an agent without a registered id gets no external block at all
+      expect((await (await fetch(`${base}/agents/${other.address}`)).json()).external).to.equal(undefined);
+    } finally {
+      server.close();
+      ctx.publicClient = realClient;
+      delete ctx.erc8004;
+    }
+  });
 });

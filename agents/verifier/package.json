@@ -1,0 +1,12 @@
+{
+  "name": "tgentic-verifier",
+  "version": "1.0.0",
+  "description": "Reference remote verifier: an independently-operated quorum attester answering POST /attest (docs/remote-verifier-protocol.md).",
+  "type": "module",
+  "scripts": {
+    "start": "node src/main.js"
+  },
+  "dependencies": {
+    "viem": "^2.58.1"
+  }
+}
