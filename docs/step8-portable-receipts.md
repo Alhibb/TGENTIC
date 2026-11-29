@@ -54,6 +54,20 @@ like many. Anti-replay lives on the *commitment* — `usedCommitments`
 rejects a resubmitted receipt; the nullifier set deliberately cannot do
 that job, because a repeat client legitimately reuses the same one.
 
+**Phase A refinement (implemented).** On-chain the nullifier is actually
+`H(payer, agent, gateSalt)` — derived by the *gate*, not the payer. The
+gate sees the payer anyway (it verified the payment), and a salt only
+the quorum holds makes the value underivable to the public while staying
+deterministic — dedup is *enforced*, not hoped for. Cost: rotating the
+salt re-opens counting drift (documented, acceptable). The `payerSecret`
+form returns in Phase B, computed in-circuit.
+
+**paymentRef — cross-layer anti-double-count.** `usedPaymentRef` stores
+`keccak256(txHash)`: one payment funds one receipt across *both* the
+public and private sets. The hash reveals nothing (a preimage is only
+testable by someone who already knows the txHash), yet lets the gate —
+the only path to verifier signatures — reject a txHash already counted.
+
 ## 3. Two phases, honestly scoped
 
 The m-of-n policy quorum already verifies every payment off-chain before
@@ -61,16 +75,23 @@ signing a tally. That lets privacy land in two stages instead of one.
 
 ### Phase A — hidden from the public, visible to the quorum
 
-Flow: payer submits (commitment, nullifier, payment proof) privately to
-the gate → quorum verifies the real payment as today → signed
-`submitPrivateTally(agent, commitment, nullifier, amount, rating)` →
-contract inserts commitment into the tree, marks nullifier, updates
-counts.
+Flow (implemented): payer `POST /tally/private {agent, txHash, rating,
+signature}` → gate verifies the payment exactly as `/tally`, the payer's
+signature on a distinct "private feedback" message is their *opt-in* →
+gate derives `commitment` (fresh salt), `nullifier` (gate salt), and
+`paymentRef = keccak256(txHash)` → quorum signs `privateTallyDigest` →
+`Policy.submitPrivateTally` → `PrivateReceipts.tallyPrivate` inserts the
+commitment into the tree, marks the nullifier and paymentRef, updates
+counts. Response returns the preimage fields (payer, agent, amount,
+rating, salt) — whoever holds them + the Merkle path carries the proof.
 
 Payer is hidden from every public observer; only the quorum sees the
 payment link. This is the business need (client list stays confidential)
 with **no new cryptography** — the trust assumption is the same quorum
-that already gates every write today.
+that already gates every write today. Requires the v3 policy (`Policy`
+in this repo now exposes `setPrivateReceipts` + `submitPrivateTally`);
+the gate stays inert without `PRIVATE_RECEIPTS_ADDRESS` +
+`PRIVATE_NULLIFIER_SALT`.
 
 ### Phase B — hidden from everyone, including the quorum
 
@@ -103,6 +124,7 @@ commitment or by the agent.
 // sibling contract (decided, §6) — contracts/PrivateReceipts.sol
 mapping(bytes32 => bool) public usedNullifier;
 mapping(bytes32 => bool) public usedCommitment;
+mapping(bytes32 => bool) public usedPaymentRef;  // keccak256(txHash) — cross-layer replay
 bytes32 public portableRoot;             // incremental Merkle root
 mapping(bytes32 => bool) public knownRoot; // every historical root stays verifiable
 uint32  public leafCount;
@@ -111,9 +133,10 @@ function tallyPrivate(
     address agent,
     bytes32 commitment,
     bytes32 nullifier,
+    bytes32 paymentRef,
     uint256 amount,
     uint8   rating
-) external onlyPolicy;                    // Phase A: quorum sigs off-chain
+) external onlyPolicy;                    // reached via Policy.submitPrivateTally (m-of-n)
 ```
 
 `reputation[agent] += amount * rating`; `receipts[agent]++`;

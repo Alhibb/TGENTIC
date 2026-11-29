@@ -139,6 +139,9 @@ async function readResource(ctx, uri) {
 
 const result = (id, r) => ({ jsonrpc: "2.0", id, result: r });
 const error = (id, code, message) => ({ jsonrpc: "2.0", id, error: { code, message } });
+// Only our own throws (plain Error/GateError) carry client-safe text — a viem
+// or RPC error's message can leak internals, so those get the generic reply.
+const clientMessage = (e) => (e?.name === "Error" && typeof e.message === "string" ? e.message : null);
 
 /** Handle one parsed JSON-RPC message. Returns a response object or null for notifications. */
 async function handleMessage(ctx, m) {
@@ -160,7 +163,7 @@ async function handleMessage(ctx, m) {
       try {
         return result(id, await readResource(ctx, params?.uri));
       } catch (e) {
-        return error(id, -32602, e?.message ?? "resource read failed");
+        return error(id, -32602, clientMessage(e) ?? "resource read failed");
       }
     }
     case "prompts/list": return result(id, { prompts: PROMPTS });
@@ -181,7 +184,7 @@ async function handleMessage(ctx, m) {
         const out = await callTool(ctx, params?.name, params?.arguments);
         return result(id, { content: [{ type: "text", text: JSON.stringify(out) }], structuredContent: out });
       } catch (e) {
-        return error(id, -32602, e?.message ?? "tool call failed");
+        return error(id, -32602, clientMessage(e) ?? "tool call failed");
       }
     }
     default: return error(id ?? null, -32601, `method not found: ${method}`);

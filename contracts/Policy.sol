@@ -3,6 +3,11 @@ pragma solidity ^0.8.24;
 
 import "./Receipts.sol";
 
+/// Step 8 private set — sibling state layer (contracts/PrivateReceipts.sol).
+interface IPrivateReceipts {
+    function tallyPrivate(address agent, bytes32 commitment, bytes32 nullifier, bytes32 paymentRef, uint256 amount, uint8 rating) external;
+}
+
 /// Minimal ECDSA recovery over EIP-191 signed message hashes, with the
 /// standard guards (length, v, s-malleability). No dependencies.
 library LibECDSA {
@@ -37,12 +42,15 @@ contract Policy {
     bytes32 private constant DOMAIN = keccak256("TGENTIC-Policy-v2");
 
     Receipts public immutable receipts;
+    IPrivateReceipts public privateReceipts; // optional sibling — wired once below
+    address private immutable deployer; // only for the one-time privateReceipts wiring
     uint256 public threshold; // m
     address[] public verifiers; // n
     mapping(address => bool) public isVerifier;
     uint256 public rotationNonce; // replay guard for rotations
 
     event TallySubmitted(address indexed agent, address indexed payer, bytes32 indexed txHash, uint256 amount, uint8 rating, address submitter);
+    event PrivateTallySubmitted(address indexed agent, bytes32 indexed commitment, bytes32 nullifier, uint256 amount, uint8 rating, address submitter);
     event SlashSubmitted(address indexed agent, uint256 amount, bytes32 indexed evidenceHash, string reason, address submitter);
     event Rotated(address[] verifiers, uint256 threshold, uint256 indexed nonce);
 
@@ -53,8 +61,16 @@ contract Policy {
 
     constructor(Receipts _receipts, address[] memory _verifiers, uint256 _threshold) {
         if (address(_receipts) == address(0)) revert BadInput();
+        deployer = msg.sender;
         receipts = _receipts;
         _setVerifiers(_verifiers, _threshold);
+    }
+
+    /// Wire the private-set sibling exactly once — same convention as
+    /// Receipts.setPolicy. Written at deployment of the private layer.
+    function setPrivateReceipts(address _privateReceipts) external {
+        if (msg.sender != deployer || address(privateReceipts) != address(0) || _privateReceipts == address(0)) revert BadInput();
+        privateReceipts = IPrivateReceipts(_privateReceipts);
     }
 
     // ---------------- actions (anyone may submit, m signatures decide) ----------------
@@ -63,6 +79,17 @@ contract Policy {
         _check(tallyDigest(agent, payer, txHash, amount, rating), sigs);
         receipts.tally(agent, payer, txHash, amount, rating);
         emit TallySubmitted(agent, payer, txHash, amount, rating, msg.sender);
+    }
+
+    /// Step 8 Phase A: the same quorum signs a private tally — the payment was
+    /// verified off-chain identically; only the on-chain record is sealed.
+    /// paymentRef = keccak256(txHash) — prevents a payment funding both a
+    /// public and a private receipt without revealing which tx it was.
+    function submitPrivateTally(address agent, bytes32 commitment, bytes32 nullifier, bytes32 paymentRef, uint256 amount, uint8 rating, bytes[] calldata sigs) external {
+        if (address(privateReceipts) == address(0)) revert BadInput();
+        _check(privateTallyDigest(agent, commitment, nullifier, paymentRef, amount, rating), sigs);
+        privateReceipts.tallyPrivate(agent, commitment, nullifier, paymentRef, amount, rating);
+        emit PrivateTallySubmitted(agent, commitment, nullifier, amount, rating, msg.sender);
     }
 
     /// A slash requires the hash of the published evidence (tx hashes, pattern
@@ -85,6 +112,10 @@ contract Policy {
 
     function tallyDigest(address agent, address payer, bytes32 txHash, uint256 amount, uint8 rating) public view returns (bytes32) {
         return keccak256(abi.encode(DOMAIN, "tally", block.chainid, address(this), agent, payer, txHash, amount, rating));
+    }
+
+    function privateTallyDigest(address agent, bytes32 commitment, bytes32 nullifier, bytes32 paymentRef, uint256 amount, uint8 rating) public view returns (bytes32) {
+        return keccak256(abi.encode(DOMAIN, "privateTally", block.chainid, address(this), agent, commitment, nullifier, paymentRef, amount, rating));
     }
 
     function slashDigest(address agent, uint256 amount, bytes32 evidenceHash) public view returns (bytes32) {

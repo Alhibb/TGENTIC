@@ -1,8 +1,9 @@
 // Gate core: verify a USDG payment on chain, verify the payer's signature, then record it on the contract.
 import {
-  createPublicClient, createWalletClient, custom, defineChain, getAddress, http,
-  isAddress, isHash, isHex, parseAbi, parseEventLogs,
+  createPublicClient, createWalletClient, custom, defineChain, encodePacked, getAddress, http,
+  isAddress, isHash, isHex, keccak256, parseAbi, parseEventLogs, toHex,
 } from "viem";
+import { randomBytes } from "node:crypto";
 import { privateKeyToAccount } from "viem/accounts";
 import { manifestHash, verifyManifest } from "./manifest.js";
 
@@ -15,9 +16,17 @@ export const tgenticAbi = parseAbi([
 export const policyAbi = parseAbi([
   "function tallyDigest(address agent, address payer, bytes32 txHash, uint256 amount, uint8 rating) view returns (bytes32)",
   "function submitTally(address agent, address payer, bytes32 txHash, uint256 amount, uint8 rating, bytes[] sigs)",
+  "function privateTallyDigest(address agent, bytes32 commitment, bytes32 nullifier, bytes32 paymentRef, uint256 amount, uint8 rating) view returns (bytes32)",
+  "function submitPrivateTally(address agent, bytes32 commitment, bytes32 nullifier, bytes32 paymentRef, uint256 amount, uint8 rating, bytes[] sigs)",
+  "function privateReceipts() view returns (address)",
   "function isVerifier(address) view returns (bool)",
   "function receipts() view returns (address)",
   "function threshold() view returns (uint256)",
+]);
+
+// Step 8 sibling layer — the reads the gate needs pre-write.
+export const privateReceiptsAbi = parseAbi([
+  "function usedPaymentRef(bytes32) view returns (bool)",
 ]);
 const transferAbi = parseAbi(["event Transfer(address indexed from, address indexed to, uint256 value)"]);
 
@@ -52,6 +61,19 @@ export function makeClients({ chainId, rpcUrl, provider, privateKey, account }) 
 export const feedbackMessage = ({ chainId, agent, txHash, rating, manifestHash }) =>
   `TGENTIC feedback\nchain: ${chainId}\nagent: ${getAddress(agent)}\ntx: ${txHash.toLowerCase()}\nrating: ${rating}` +
   (manifestHash ? `\nmanifest: ${manifestHash.toLowerCase()}` : "");
+
+/** Private opt-in: distinct message domain, so a public-tally signature can never be replayed as private consent (or vice versa). */
+export const privateFeedbackMessage = ({ chainId, agent, txHash, rating }) =>
+  `TGENTIC private feedback\nchain: ${chainId}\nagent: ${getAddress(agent)}\ntx: ${txHash.toLowerCase()}\nrating: ${rating}`;
+
+// Step 8 primitives — same formulas as tools/poc-private-receipts.mjs.
+// Phase A: the quorum derives the nullifier from the payer + a gate-held salt —
+// the gate sees the payer anyway (it verified the payment), the salt keeps the
+// nullifier underivable to the public, determinism keeps unique-payer honest.
+export const privateCommitment = ({ payer, agent, amount, rating, salt }) =>
+  keccak256(encodePacked(["address", "address", "uint256", "uint8", "bytes32"], [getAddress(payer), getAddress(agent), amount, rating, salt]));
+export const privateNullifier = ({ payer, agent, gateSalt }) =>
+  keccak256(encodePacked(["address", "address", "bytes32"], [getAddress(payer), getAddress(agent), gateSalt]));
 
 /** Check one tx hash. Returns { payer, amount } or throws a GateError. */
 export async function verifyPayment(client, { txHash, agent, usdg, facilitators, minConfirmations }) {
@@ -144,6 +166,66 @@ export async function handleTally(ctx, body) {
       return tx;
     });
     return { tallyTx: hash, agent: getAddress(agent), payer, amount: amount.toString(), rating, ...(boundHash ? { manifestHash: boundHash } : {}) };
+  } finally {
+    ctx.inflight.delete(key);
+  }
+}
+
+/**
+ * POST /tally/private — Step 8 Phase A. Same payment verification as /tally;
+ * the on-chain record carries commitment+nullifier instead of the payer.
+ * Needs ctx.privateReceipts (sibling contract), ctx.policy (v3 path), and
+ * ctx.nullifierSalt (gate-held secret) — all three or the feature stays off.
+ * body: { agent, txHash, rating, signature }
+ */
+export async function handlePrivateTally(ctx, body) {
+  const { agent, txHash, rating, signature } = body ?? {};
+  if (!ctx.privateReceipts || !ctx.policy || !ctx.nullifierSalt)
+    throw new GateError("PRIVATE_NOT_ENABLED", "Private receipts are not enabled on this gate.", 501);
+  if (!isAddress(agent) || !isHash(txHash) || !Number.isInteger(rating) || rating < 1 || rating > 5 || !isHex(signature)) {
+    throw new GateError("BAD_INPUT", "Send agent (address), txHash (32-byte hex), rating (whole number 1 to 5) and signature (hex).", 400);
+  }
+  const key = `priv:${txHash.toLowerCase()}`;
+  if (ctx.inflight.has(key)) throw new GateError("IN_PROGRESS", "This transaction is already being processed.", 409);
+  ctx.inflight.add(key);
+  try {
+    // One payment funds exactly one receipt — across BOTH layers. The public
+    // `used` covers txHash directly; the private set stores keccak256(txHash).
+    const used = await ctx.publicClient.readContract({ address: ctx.tgentic, abi: tgenticAbi, functionName: "used", args: [txHash] });
+    if (used) throw new GateError("ALREADY_TALLIED", "This transaction has already been counted.", 409);
+    const paymentRef = keccak256(txHash);
+    const privUsed = await ctx.publicClient.readContract({ address: ctx.privateReceipts, abi: privateReceiptsAbi, functionName: "usedPaymentRef", args: [paymentRef] });
+    if (privUsed) throw new GateError("ALREADY_TALLIED", "This transaction has already been counted.", 409);
+
+    const { payer, amount } = await verifyPayment(ctx.publicClient, { txHash, agent, usdg: ctx.usdg, facilitators: ctx.facilitators, minConfirmations: ctx.minConfirmations });
+
+    // The payer's signature is their opt-in to the private set — without it,
+    // anyone could hide the payer of someone else's payment (or worse, force
+    // a payer's public receipt into the sealed set where it can't be read).
+    const signed = await ctx.publicClient.verifyMessage({ address: payer, message: privateFeedbackMessage({ chainId: ctx.chainId, agent, txHash, rating }), signature });
+    if (!signed) throw new GateError("BAD_SIGNATURE", "The signature does not belong to the payer of this transaction.", 401);
+
+    const salt = toHex(randomBytes(32));
+    const commitment = privateCommitment({ payer, agent, amount, rating, salt });
+    const nullifier = privateNullifier({ payer, agent, gateSalt: ctx.nullifierSalt });
+
+    const digest = await ctx.publicClient.readContract({ address: ctx.policy, abi: policyAbi, functionName: "privateTallyDigest", args: [getAddress(agent), commitment, nullifier, paymentRef, amount, rating] });
+    let pairs = await Promise.all(ctx.signers.map(async (acc) => ({ sig: await acc.signMessage({ message: { raw: digest } }), addr: acc.address })));
+    pairs.sort((a, b) => (BigInt(a.addr) < BigInt(b.addr) ? -1 : BigInt(a.addr) > BigInt(b.addr) ? 1 : 0));
+
+    const hash = await serializeWrite(ctx, async () => {
+      const tx = await ctx.walletClient.writeContract({
+        address: ctx.policy, abi: policyAbi, functionName: "submitPrivateTally",
+        args: [getAddress(agent), commitment, nullifier, paymentRef, amount, rating, pairs.map((p) => p.sig)],
+      });
+      const done = await ctx.publicClient.waitForTransactionReceipt({ hash: tx, timeout: ctx.receiptTimeoutMs ?? 60_000 });
+      if (done.status !== "success") throw new GateError("TALLY_FAILED", "The tally transaction reverted.", 502);
+      return tx;
+    });
+    // The preimage is returned so the caller can carry the receipt — this is
+    // the portable half. Whoever holds these fields + the Merkle path can
+    // prove the receipt to anyone, off-chain.
+    return { tallyTx: hash, private: true, agent: getAddress(agent), commitment, salt, payer, amount: amount.toString(), rating };
   } finally {
     ctx.inflight.delete(key);
   }

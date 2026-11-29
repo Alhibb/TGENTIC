@@ -37,6 +37,10 @@ contract PrivateReceipts {
     // Anti-replay lives on the commitment (unique per receipt via its salt),
     // NOT the nullifier — repeat business legitimately reuses nullifiers.
     mapping(bytes32 => bool) public usedCommitment;
+    // keccak256(txHash) — one payment funds one receipt across BOTH layers.
+    // Storing the hash (not the txHash) keeps the payment unfindable: a hash
+    // preimage is only testable by someone who already knows the txHash.
+    mapping(bytes32 => bool) public usedPaymentRef;
 
     // Incremental Merkle tree over commitments (keccak pairs, Tornado-style).
     // portableRoot holds the latest root; knownRoot marks every historical
@@ -47,7 +51,7 @@ contract PrivateReceipts {
     bytes32 public portableRoot;
     mapping(bytes32 => bool) public knownRoot;
 
-    event PrivateTallied(address indexed agent, bytes32 indexed commitment, bytes32 nullifier, uint256 amount, uint8 rating, uint32 leafIndex);
+    event PrivateTallied(address indexed agent, bytes32 indexed commitment, bytes32 nullifier, bytes32 paymentRef, uint256 amount, uint8 rating, uint32 leafIndex);
     event PrivateSlashed(address indexed agent);
 
     error NotPolicy();
@@ -83,10 +87,11 @@ contract PrivateReceipts {
     /// Record a private tally. The quorum has verified the real payment
     /// off-chain (Phase A); `commitment` and `nullifier` are the sealed
     /// parts. amount/rating stay public — only the payer is hidden.
-    function tallyPrivate(address agent, bytes32 commitment, bytes32 nullifier, uint256 amount, uint8 rating) external onlyPolicy {
-        if (agent == address(0) || commitment == bytes32(0) || nullifier == bytes32(0) || amount == 0 || rating < 1 || rating > 5) revert BadInput();
-        if (usedCommitment[commitment]) revert AlreadyTallied();
+    function tallyPrivate(address agent, bytes32 commitment, bytes32 nullifier, bytes32 paymentRef, uint256 amount, uint8 rating) external onlyPolicy {
+        if (agent == address(0) || commitment == bytes32(0) || nullifier == bytes32(0) || paymentRef == bytes32(0) || amount == 0 || rating < 1 || rating > 5) revert BadInput();
+        if (usedCommitment[commitment] || usedPaymentRef[paymentRef]) revert AlreadyTallied();
         usedCommitment[commitment] = true;
+        usedPaymentRef[paymentRef] = true;
 
         privateReputation[agent] += amount * rating;
         privateReceipts[agent]++;
@@ -94,7 +99,7 @@ contract PrivateReceipts {
             usedNullifier[nullifier] = true;
             privatePayers[agent]++;
         }
-        emit PrivateTallied(agent, commitment, nullifier, amount, rating, _insert(commitment));
+        emit PrivateTallied(agent, commitment, nullifier, paymentRef, amount, rating, _insert(commitment));
     }
 
     /// Wash-trading evidence can hit the private set too — same penalty as

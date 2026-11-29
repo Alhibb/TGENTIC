@@ -2,7 +2,7 @@ import http from "node:http";
 import fs from "node:fs";
 import path from "node:path";
 import { getAddress } from "viem";
-import { GateError, handleTally } from "./core.js";
+import { GateError, handleTally, handlePrivateTally } from "./core.js";
 import { assessAgent, computeFlags, DEFAULT_FROM_BLOCK, LOG_BLOCK_RANGE } from "./heuristics.js";
 import { handleMcp, MAX_BATCH } from "./mcp.js";
 import { manifestHash } from "./manifest.js";
@@ -230,7 +230,7 @@ export function createServer(ctx, { allowedOrigin = "*", webDist = "", ratePerMi
     // Costly paths get an application-layer request budget — the chain sequences
     // first-come-first-served, so there is no fee market to lean on. Placed before
     // the handlers it covers: anything that returns earlier is intentionally free.
-    if ((req.method === "POST" && pathname === "/tally") || (req.method === "GET" && (pathname === "/risk" || pathname === "/agents" || pathname.startsWith("/agents/") || pathname.startsWith("/payers/") || pathname === "/audit/report" || pathname === "/audit/quote"))) {
+    if ((req.method === "POST" && (pathname === "/tally" || pathname === "/tally/private")) || (req.method === "GET" && (pathname === "/risk" || pathname === "/agents" || pathname.startsWith("/agents/") || pathname.startsWith("/payers/") || pathname === "/audit/report" || pathname === "/audit/quote"))) {
       if (!allow(clientIp(req), ratePerMinute)) return send(429, { error: "RATE_LIMITED", message: "Too many requests this minute." });
     }
 
@@ -245,7 +245,9 @@ export function createServer(ctx, { allowedOrigin = "*", webDist = "", ratePerMi
           if (!byAgent.has(a)) byAgent.set(a, []);
           byAgent.get(a).push({ blockNumber: l.blockNumber, payer: l.args.payer, amount: l.args.amount, txHash: l.args.txHash });
         }
-        const rows = await Promise.all([...byAgent.entries()].slice(0, 100).map(([agent, mine]) => agentRow(ctx, agent, mine)));
+        // Every listed agent is scored before sort/limit — capping here would
+        // rank only the first-registered N, silently dropping better agents.
+        const rows = await Promise.all([...byAgent.entries()].map(([agent, mine]) => agentRow(ctx, agent, mine)));
         const num = (k) => q.get(k);
         if ((num("minScore") && !/^\d+$/.test(num("minScore"))) || (num("minReceipts") && !/^\d+$/.test(num("minReceipts"))))
           return send(400, { error: "BAD_INPUT", message: "minScore and minReceipts must be non-negative integers." });
@@ -465,7 +467,7 @@ export function createServer(ctx, { allowedOrigin = "*", webDist = "", ratePerMi
       }
     }
 
-    if (req.method !== "POST" || (pathname !== "/tally" && pathname !== "/mcp")) {
+    if (req.method !== "POST" || (pathname !== "/tally" && pathname !== "/tally/private" && pathname !== "/mcp")) {
       if (webDist && req.method === "GET") return serveStatic(webDist, req.url, res);
       return send(404, { error: "NOT_FOUND" });
     }
@@ -499,7 +501,7 @@ export function createServer(ctx, { allowedOrigin = "*", webDist = "", ratePerMi
     }
 
     try {
-      return send(200, await handleTally(ctx, body));
+      return send(200, pathname === "/tally/private" ? await handlePrivateTally(ctx, body) : await handleTally(ctx, body));
     } catch (e) {
       if (e instanceof GateError) return send(e.status, { error: e.code, message: e.message });
       console.error("tally failed:", e?.shortMessage ?? e?.message ?? e);

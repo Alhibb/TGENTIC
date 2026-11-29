@@ -1,5 +1,5 @@
 // Production entry point: read configuration from .env, start the server.
-import { getAddress, isAddress } from "viem";
+import { getAddress, isAddress, keccak256, toBytes } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import { makeClients, policyAbi } from "./core.js";
 import { loadManifestStore } from "./manifest.js";
@@ -90,8 +90,15 @@ const ctx = {
   tgentic: getAddress(tgentic), usdg: getAddress(usdg),
   policy, signers,
   facilitators: new Set(facilitators.map((a) => a.toLowerCase())),
-  minConfirmations: Number(env.MIN_CONFIRMATIONS ?? 3),
+  // Robinhood blocks land ~0.33s apart — 3 confirmations is ~1s of reorg
+  // cover. 30 blocks ≈ 10s; still cheap latency, meaningfully harder to fake.
+  minConfirmations: Number(env.MIN_CONFIRMATIONS ?? 30),
   detectFromBlock: BigInt(env.DETECT_FROM_BLOCK ?? 122_282_476), // v2 Receipts deploy block
+  // Step 8 Phase A: private receipts stay off until the sibling contract and a
+  // gate-held nullifier salt are configured. No partial wiring — a salt
+  // without the contract (or vice versa) would silently misbehave.
+  privateReceipts: env.PRIVATE_RECEIPTS_ADDRESS ? getAddress(env.PRIVATE_RECEIPTS_ADDRESS) : null,
+  nullifierSalt: env.PRIVATE_NULLIFIER_SALT ? keccak256(toBytes(env.PRIVATE_NULLIFIER_SALT)) : null,
   inflight: new Set(),
   // Step 6: verified manifests loaded once. Candidates cover both layouts:
   // repo-root manifests/ (dev) and gate/manifests/ (Railway deploys gate/ as
@@ -104,6 +111,16 @@ const ctx = {
       .find((d) => d && fs.existsSync(d))
   ),
 };
+
+// Step 8 sanity: a configured private layer must be the one the policy wired.
+// Skipped entirely when unset — the deployed v2 policy predates the function.
+if (ctx.privateReceipts) {
+  if (!policy) { console.error("PRIVATE_RECEIPTS_ADDRESS is set but POLICY_ADDRESS is not — private tallies need the m-of-n path."); process.exit(1); }
+  const wired = await publicClient.readContract({ address: policy, abi: policyAbi, functionName: "privateReceipts" })
+    .catch(() => { console.error("The policy does not expose privateReceipts() — a v3 policy deployment is required for private tallies."); process.exit(1); });
+  if (wired.toLowerCase() !== ctx.privateReceipts.toLowerCase()) { console.error(`PRIVATE_RECEIPTS_ADDRESS ${ctx.privateReceipts} does not match the policy's wired private layer ${wired}.`); process.exit(1); }
+  console.log(`step-8 private layer: ${ctx.privateReceipts}`);
+}
 
 const port = Number(env.PORT ?? 8788); // 8787 left reserved
 createServer(ctx, { allowedOrigin: env.ALLOWED_ORIGIN ?? "*", webDist: env.WEB_DIST || "" }).listen(port, () => {

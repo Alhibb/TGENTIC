@@ -758,6 +758,28 @@ describe("gate", function () {
     }
   });
 
+  it("HTTP: /tally/private is 501 while the private layer is unconfigured, 400 on bad input when set", async () => {
+    const server = srv.createServer(ctx).listen(0);
+    await new Promise((r) => server.once("listening", r));
+    const base = `http://127.0.0.1:${server.address().port}`;
+    const post = () => fetch(`${base}/tally/private`, {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ agent: agent.address, txHash: ethers.id("x"), rating: 5, signature: "0x" + "00".repeat(65) }),
+    });
+    try {
+      const off = await post();
+      expect(off.status).to.equal(501);
+      expect((await off.json()).error).to.equal("PRIVATE_NOT_ENABLED");
+      ctx.privateReceipts = agent.address; ctx.policy = agent.address; ctx.nullifierSalt = ethers.ZeroHash;
+      const bad = await fetch(`${base}/tally/private`, { method: "POST", headers: { "content-type": "application/json" }, body: "{}" });
+      expect(bad.status).to.equal(400);
+      expect((await bad.json()).error).to.equal("BAD_INPUT");
+      delete ctx.privateReceipts; delete ctx.policy; delete ctx.nullifierSalt;
+    } finally {
+      server.close();
+    }
+  });
+
   it("HTTP: hostile request battery — the process must survive everything", async () => {
     const net = require("node:net");
     const fs = require("node:fs"), os = require("node:os"), path = require("node:path");
