@@ -48,7 +48,39 @@ All 10 settlement txs follow one pattern, zero variance:
 
 ## Design gaps this surfaces (what to build)
 
-1. **Multi-settler approval.** `FACILITATORS` is already a set — the missing piece is published criteria for what qualifies a settler (settles a real payment, exactly one transfer to the agent, documented key custody) and a process to approve partner settlers.
+1. ~~**Multi-settler approval.**~~ **Resolved.** `FACILITATORS` is a set and the criteria are now published — see "Settler approval" below. The first external settler (`0x103040545ac5031a11e8c03dd11324c7333a13c7`, execution.market) is approved.
+
+## Settler approval — the criteria an address must meet to join `FACILITATORS`
+
+`verifyPayment` only requires that `tx.from` is in the set, so the bar is
+what membership *means*: we are trusting this address to broadcast real
+payments for real work. An approvable settler:
+
+- **Settles real payments** — each tx moves USDG from a payer to an agent
+  as compensation for work. Not loans, not transfers-for-transfer's-sake.
+- **Exactly one `Transfer` to the agent per tx** — the gate filters
+  `to === agent`; ancillary transfers (fees to a contract, change) are
+  fine, but the payment leg must be unambiguous.
+- **Documented key custody** — who holds the key, how it's stored
+  (KMS/HSM/env-isolated), and what happens if it leaks. A leaked settler
+  key can mint fake payments → fake receipts; custody is the security
+  boundary, not the address.
+- **Stable identity** — one settler per operator, publicly attributable.
+  Rotating settlers to dodge reputation heuristics is disqualifying.
+- **A payer-attribution story** — either the economic payer is the
+  on-chain `from` (direct flow), or the operator documents how the real
+  payer maps on (escrow/treasury flows: the treasury is the receipt's
+  payer until payer-attestation exists — see gap 2).
+
+**Process:** operator shares the address + custody doc → we add it to
+`FACILITATORS` (env) → their settlements tally. Revocation = removing
+the env entry; already-tallied receipts stand (they were real payments
+when they settled).
+
+**Approved settlers:** `0xb9A6…` + `0x9188…` (TGENTIC gate/facilitator),
+`0x103040545ac5031a11e8c03dd11324c7333a13c7` (execution.market — meets
+the mechanics; its treasury `0x9442…` is the on-chain payer, so receipts
+attribute to the treasury, not the requester, until gap 2 lands).
 2. **Payer attribution for escrow flows.** When a treasury pays on behalf of a requester, the on-chain `from` is not the economic payer. Options: marketplace-signed attestation binding `requester → txHash` (receipt records `payer = requester (attested)`), or requester-signed EIP-3009 settlement direct to the agent. This is the Step 6 identity-verified-payments problem arriving early via partnerships; it needs a conscious design choice, not a workaround — and it must not become a Sybil side door.
 3. **Remote verifier protocol (the real m-of-n).** `VERIFIER_KEYS` currently lives in one gate process — explicitly marked "transition phase" in `main.js`, so the 2-of-3 quorum is mechanism-level with same-operator keys today. For a partner to join the quorum meaningfully, verifiers need their own signing endpoints: the gate sends the `tallyDigest`, the verifier checks against its own settlement data and returns a signature, the gate aggregates `threshold` sigs and submits. Keys never leave the verifier's infrastructure. Note the honest consequence: a verifier can never tally alone (threshold ≥ 2) — partners *co-attest*, they don't self-issue receipts.
 4. **"Get a first receipt" path.** External onboarding already works end to end — `deposit()` is permissionless, an approved facilitator can settle the payment, the payer signs the rating message, the gate tallies. What's missing is packaging: docs + the agent-example flow as a copy-paste afternoon.
