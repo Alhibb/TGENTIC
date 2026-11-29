@@ -17,7 +17,10 @@ const receiptsAbi = parseAbi([
   "function receipts(address) view returns (uint256)",
   "function payers(address) view returns (uint256)",
   "function reputation(address) view returns (uint256)",
+  "function minBond() view returns (uint256)",
 ]);
+
+export const MAX_BATCH = 10;
 
 const SERVER_INFO = { name: "tgentic-mcp", version: "1.0.0" };
 const PROTOCOL_VERSION = "2025-06-18";
@@ -73,38 +76,42 @@ const PROMPTS = [
 
 const validAgent = (a) => typeof a === "string" && isAddress(a);
 
-async function callTool(ctx, name, args = {}) {
+async function callTool(ctx, name, args) {
+  const a = args && typeof args === "object" ? args : {};
   if (name === "get_agent_identity") {
     // agentId → registry ownerOf; agent → direct. Either way the answer is
     // one object: who this is (verified manifest, when published) and what
     // it earned (the same contract read as get_agent_score).
     let agent;
-    if (validAgent(args.agent)) agent = getAddress(args.agent.toLowerCase());
-    else if (Number.isInteger(args.agentId)) {
+    if (validAgent(a.agent)) agent = getAddress(a.agent.toLowerCase());
+    else if (Number.isInteger(a.agentId)) {
       try {
-        agent = getAddress((await ctx.publicClient.readContract({ address: ctx.identityRegistry ?? IDENTITY_REGISTRY, abi: identityAbi, functionName: "ownerOf", args: [BigInt(args.agentId)] })).toLowerCase());
-      } catch { throw new Error(`agentId ${args.agentId} is not registered on the identity registry`); }
+        agent = getAddress((await ctx.publicClient.readContract({ address: ctx.identityRegistry ?? IDENTITY_REGISTRY, abi: identityAbi, functionName: "ownerOf", args: [BigInt(a.agentId)] })).toLowerCase());
+      } catch { throw new Error(`agentId ${a.agentId} is not registered on the identity registry`); }
     } else throw new Error("send agent (0x address) or agentId (integer)");
-    const read = (fn) => ctx.publicClient.readContract({ address: ctx.tgentic, abi: receiptsAbi, functionName: fn, args: [agent] });
-    const [score, bond, receipts, payers, reputation] = await Promise.all(
-      ["score", "bond", "receipts", "payers", "reputation"].map(read),
-    );
+    const read = (fn, aa = [agent]) => ctx.publicClient.readContract({ address: ctx.tgentic, abi: receiptsAbi, functionName: fn, args: aa });
+    const [score, bond, receipts, payers, reputation, minBond] = await Promise.all([
+      ...["score", "bond", "receipts", "payers", "reputation"].map((fn) => read(fn)),
+      read("minBond", []),
+    ]);
     const m = ctx.manifests?.byAgent?.get(agent.toLowerCase()) ?? null;
     return {
       agent,
-      agentId: m?.agentId ?? (Number.isInteger(args.agentId) ? args.agentId : null),
+      agentId: m?.agentId ?? (Number.isInteger(a.agentId) ? a.agentId : null),
       manifest: m ? { name: m.name, version: m.version, endpoints: m.endpoints, signingKeys: m.signingKeys, issuedAt: m.issuedAt, manifestHash: manifestHash(m), demo: m.demo === true, verified: true } : null,
-      score: score.toString(), reputation: reputation.toString(), receipts: receipts.toString(), payers: payers.toString(), bond: bond.toString(), counted: score > 0n,
+      score: score.toString(), reputation: reputation.toString(), receipts: receipts.toString(), payers: payers.toString(), bond: bond.toString(), counted: bond >= minBond,
     };
   }
-  if (!validAgent(args.agent)) throw new Error("agent must be a 0x address");
-  const agent = getAddress(args.agent.toLowerCase());
+  const agentArg = a.agent;
+  if (!validAgent(agentArg)) throw new Error("agent must be a 0x address");
+  const agent = getAddress(agentArg.toLowerCase());
   if (name === "get_agent_score") {
-    const read = (fn) => ctx.publicClient.readContract({ address: ctx.tgentic, abi: receiptsAbi, functionName: fn, args: [agent] });
-    const [score, bond, receipts, payers, reputation] = await Promise.all(
-      ["score", "bond", "receipts", "payers", "reputation"].map(read),
-    );
-    return { agent, score: score.toString(), reputation: reputation.toString(), receipts: receipts.toString(), payers: payers.toString(), bond: bond.toString(), counted: score > 0n };
+    const read = (fn, a = [agent]) => ctx.publicClient.readContract({ address: ctx.tgentic, abi: receiptsAbi, functionName: fn, args: a });
+    const [score, bond, receipts, payers, reputation, minBond] = await Promise.all([
+      ...["score", "bond", "receipts", "payers", "reputation"].map((fn) => read(fn)),
+      read("minBond", []),
+    ]);
+    return { agent, score: score.toString(), reputation: reputation.toString(), receipts: receipts.toString(), payers: payers.toString(), bond: bond.toString(), counted: bond >= minBond };
   }
   if (name === "get_agent_risk") {
     return assessAgent(ctx.publicClient, { address: ctx.tgentic, agent, fromBlock: ctx.detectFromBlock });
@@ -188,6 +195,7 @@ async function handleMessage(ctx, m) {
 export async function handleMcp(ctx, parsedBody) {
   if (Array.isArray(parsedBody)) {
     if (parsedBody.length === 0) return { status: 400, body: error(null, -32600, "empty batch") };
+    if (parsedBody.length > MAX_BATCH) return { status: 400, body: error(null, -32600, `batch exceeds limit of ${MAX_BATCH}`) };
     const responses = (await Promise.all(parsedBody.map((m) => handleMessage(ctx, m)))).filter(Boolean);
     return responses.length ? { status: 200, body: responses } : { status: 202 };
   }

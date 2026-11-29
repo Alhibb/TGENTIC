@@ -170,4 +170,71 @@ describe("mcp", function () {
     expect(batch.status).to.equal(200);
     expect(batch.body).to.have.length(2);
   });
+
+  it("rejects batches larger than MAX_BATCH and handles null tool arguments cleanly", async () => {
+    const huge = Array.from({ length: mcp.MAX_BATCH + 1 }, (_, i) => ({ jsonrpc: "2.0", id: i + 1, method: "ping" }));
+    const res = await mcp.handleMcp(ctx, huge);
+    expect(res.status).to.equal(400);
+    expect(res.body.error.code).to.equal(-32600);
+
+    const nullArgs = await mcp.handleMcp(ctx, {
+      jsonrpc: "2.0", id: 10, method: "tools/call",
+      params: { name: "get_agent_score", arguments: null },
+    });
+    expect(nullArgs.body.error.code).to.equal(-32602);
+    expect(nullArgs.body.error.message).to.include("0x address");
+  });
+
+  it("get_agent_score reports counted from bond >= minBond even with 0 receipts", async () => {
+    const bondedTm = await ethers.deployContract("TGENTIC", [gate.address, await usdg.getAddress(), 500_000n]);
+    await usdg.transfer(agent.address, 500_000n);
+    await usdg.connect(agent).approve(await bondedTm.getAddress(), 500_000n);
+    await bondedTm.connect(agent).deposit(500_000n);
+    const res = await mcp.handleMcp({ ...ctx, tgentic: await bondedTm.getAddress() }, {
+      jsonrpc: "2.0", id: 11, method: "tools/call",
+      params: { name: "get_agent_score", arguments: { agent: agent.address } },
+    });
+    expect(res.body.result.structuredContent.score).to.equal("0");
+    expect(res.body.result.structuredContent.counted).to.equal(true);
+  });
+
+  it("HTTP: /mcp charges per batch item against rate limit and caps SSE per-IP, globally, and by TTL", async () => {
+    const srv = await import("../gate/src/server.js");
+    const server = srv.createServer(ctx, { mcpRatePerMinute: 5, maxSseConnections: 2, maxSsePerIp: 1, sseDurationMs: 120 }).listen(0);
+    await new Promise((r) => server.once("listening", r));
+    const base = `http://127.0.0.1:${server.address().port}`;
+    try {
+      // A 6-item batch exceeds mcpRatePerMinute=5 on a single IP.
+      const batch = Array.from({ length: 6 }, (_, i) => ({ jsonrpc: "2.0", id: i + 1, method: "ping" }));
+      const r1 = await fetch(`${base}/mcp`, {
+        method: "POST",
+        headers: { "content-type": "application/json", "x-forwarded-for": "10.0.0.1" },
+        body: JSON.stringify(batch),
+      });
+      expect(r1.status).to.equal(429);
+
+      // Per-IP SSE cap (1): same IP gets 503 on a second concurrent stream, while a second IP succeeds.
+      const c1 = new AbortController();
+      const s1 = await fetch(`${base}/mcp`, { headers: { "x-forwarded-for": "10.0.0.2" }, signal: c1.signal });
+      expect(s1.status).to.equal(200);
+      const s1Dup = await fetch(`${base}/mcp`, { headers: { "x-forwarded-for": "10.0.0.2" } });
+      expect(s1Dup.status).to.equal(503);
+
+      const c2 = new AbortController();
+      const s2 = await fetch(`${base}/mcp`, { headers: { "x-forwarded-for": "10.0.0.3" }, signal: c2.signal });
+      expect(s2.status).to.equal(200);
+      // Global SSE cap (2): third IP gets 503.
+      const s3 = await fetch(`${base}/mcp`, { headers: { "x-forwarded-for": "10.0.0.4" } });
+      expect(s3.status).to.equal(503);
+
+      // After sseDurationMs elapses, slots auto-release without client abort.
+      await new Promise((r) => setTimeout(r, 180));
+      const c4 = new AbortController();
+      const s4 = await fetch(`${base}/mcp`, { headers: { "x-forwarded-for": "10.0.0.4" }, signal: c4.signal });
+      expect(s4.status).to.equal(200);
+      c1.abort(); c2.abort(); c4.abort();
+    } finally {
+      server.close();
+    }
+  });
 });

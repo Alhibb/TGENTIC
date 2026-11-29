@@ -4,12 +4,13 @@ import path from "node:path";
 import { getAddress } from "viem";
 import { GateError, handleTally } from "./core.js";
 import { assessAgent, computeFlags, DEFAULT_FROM_BLOCK, LOG_BLOCK_RANGE } from "./heuristics.js";
-import { handleMcp } from "./mcp.js";
+import { handleMcp, MAX_BATCH } from "./mcp.js";
 import { manifestHash } from "./manifest.js";
 import { handleAudit, auditPrice, PRICE_TIERS } from "./audit.js";
 import { verifyViewGrant, decodeGrant } from "./grants.js";
 
 const MAX_BODY = 4096;
+const MAX_BUCKETS = 10_000;
 
 const talliedEvents = [
   { type: "event", name: "Tallied", inputs: [
@@ -135,23 +136,32 @@ function serveStatic(root, url, res) {
 
 /** Thin HTTP layer over handleTally: GET /health, GET /risk, POST /tally, + static dapp.
  *  ratePerMinute: application-layer request budget per IP (the chain sequences FCFS — no fee market to lean on). */
-export function createServer(ctx, { allowedOrigin = "*", webDist = "", ratePerMinute = 30, mcpRatePerMinute = 120 } = {}) {
-  const buckets = new Map(); // ip -> { count, windowStart } — fixed windows, swept on write
+export function createServer(ctx, { allowedOrigin = "*", webDist = "", ratePerMinute = 30, mcpRatePerMinute = 120, maxSseConnections = 64, maxSsePerIp = 2, sseDurationMs = 1500 } = {}) {
+  const buckets = new Map(); // key -> { count, windowStart } — fixed windows, bounded on write
+  let activeSse = 0;
+  const sseByIp = new Map();
   let tailer = null; // lazily built on the first /events subscriber
   // MCP sessions are multi-call by design (initialize → tools/list → several
   // tools/call), and one indexer may probe the endpoint on behalf of many
   // agents — so /mcp gets its own budget, keyed per ip+path.
-  const allow = (key, limit) => {
+  const allow = (key, limit, cost = 1) => {
+    if (cost <= 0) return true;
     const now = Date.now();
     const b = buckets.get(key);
     if (!b || now - b.windowStart >= 60_000) {
-      buckets.set(key, { count: 1, windowStart: now });
-      if (buckets.size > 10_000) { // keep the map bounded under address-spoof floods
+      if (cost > limit) return false;
+      buckets.delete(key); // refresh insertion order so eviction targets oldest windows
+      buckets.set(key, { count: cost, windowStart: now });
+      if (buckets.size > MAX_BUCKETS) {
         for (const [k, v] of buckets) if (now - v.windowStart >= 60_000) buckets.delete(k);
+        // Hard cap even under a same-minute distinct-IP flood so memory stays bounded.
+        while (buckets.size > MAX_BUCKETS) buckets.delete(buckets.keys().next().value);
       }
       return true;
     }
-    return ++b.count <= limit;
+    if (b.count + cost > limit) return false;
+    b.count += cost;
+    return true;
   };
   // The socket peer is the edge proxy in production (Railway), so the real client
   // IP comes from X-Forwarded-For. The service is only reachable through that proxy,
@@ -345,6 +355,15 @@ export function createServer(ctx, { allowedOrigin = "*", webDist = "", ratePerMi
       return;
     }
 
+    // Costly paths get an application-layer request budget — the chain sequences
+    // first-come-first-served, so there is no fee market to lean on.
+    if ((req.method === "POST" || req.method === "GET") && pathname === "/mcp") {
+      if (!allow(`${clientIp(req)}:mcp`, mcpRatePerMinute)) return send(429, { error: "RATE_LIMITED", message: "Too many requests this minute." });
+    }
+    if ((req.method === "POST" && pathname === "/tally") || (req.method === "GET" && pathname === "/risk")) {
+      if (!allow(clientIp(req), ratePerMinute)) return send(429, { error: "RATE_LIMITED", message: "Too many requests this minute." });
+    }
+
     // Streamable HTTP transport's optional SSE channel for server-initiated
     // messages. We never push, and we close promptly — health probes fetch GET
     // like a normal request and treat a stream that never ends as a hang,
@@ -356,22 +375,44 @@ export function createServer(ctx, { allowedOrigin = "*", webDist = "", ratePerMi
         if (webDist) return serveStatic(webDist, "/mcp", res);
         return send(200, { name: "tgentic-mcp", hint: "POST JSON-RPC 2.0 to this URL" });
       }
-      res.writeHead(200, {
-        ...SECURITY_HEADERS,
-        "content-type": "text/event-stream",
-        "cache-control": "no-cache",
-        "access-control-allow-origin": "*",
-      });
-      res.write(": tgentic-mcp\n\n");
-      const close = setTimeout(() => res.end(), 1500);
-      req.on("close", () => clearTimeout(close));
+      const ip = clientIp(req);
+      const ipCount = sseByIp.get(ip) ?? 0;
+      if (activeSse >= maxSseConnections || ipCount >= maxSsePerIp) {
+        return send(503, { error: "TOO_MANY_STREAMS", message: "Too many open SSE streams." });
+      }
+      activeSse++;
+      sseByIp.set(ip, ipCount + 1);
+      let closed = false;
+      let close = null;
+      const cleanup = () => {
+        if (closed) return;
+        closed = true;
+        if (close) clearTimeout(close);
+        activeSse = Math.max(0, activeSse - 1);
+        const cur = (sseByIp.get(ip) ?? 1) - 1;
+        if (cur <= 0) sseByIp.delete(ip);
+        else sseByIp.set(ip, cur);
+      };
+      req.on("close", cleanup);
+      res.on("close", cleanup);
+      res.on("error", cleanup);
+      try {
+        res.writeHead(200, {
+          ...SECURITY_HEADERS,
+          "content-type": "text/event-stream",
+          "cache-control": "no-cache",
+          "access-control-allow-origin": "*",
+        });
+        res.write(": tgentic-mcp\n\n");
+      } catch {
+        cleanup();
+        return;
+      }
+      close = setTimeout(() => {
+        cleanup();
+        if (!res.writableEnded && !res.destroyed) res.end();
+      }, sseDurationMs);
       return;
-    }
-
-    // MCP sessions are multi-call by design (initialize → tools/list → several
-    // tools/call), so /mcp POSTs get their own budget, keyed per ip+path.
-    if (req.method === "POST" && pathname === "/mcp") {
-      if (!allow(`${clientIp(req)}:mcp`, mcpRatePerMinute)) return send(429, { error: "RATE_LIMITED", message: "Too many requests this minute." });
     }
 
     if (req.method === "GET" && pathname === "/risk") {
@@ -445,8 +486,19 @@ export function createServer(ctx, { allowedOrigin = "*", webDist = "", ratePerMi
     try { body = JSON.parse(raw); } catch { return send(400, { error: "BAD_JSON", message: "Body must be JSON." }); }
 
     if (pathname === "/mcp") {
-      const out = await handleMcp(ctx, body);
-      return send(out.status, out.body);
+      if (Array.isArray(body) && body.length > MAX_BATCH) {
+        return send(400, { jsonrpc: "2.0", id: null, error: { code: -32600, message: `batch exceeds limit of ${MAX_BATCH}` } });
+      }
+      if (Array.isArray(body) && body.length > 1 && !allow(`${clientIp(req)}:mcp`, mcpRatePerMinute, body.length - 1)) {
+        return send(429, { error: "RATE_LIMITED", message: "Too many requests this minute." });
+      }
+      try {
+        const out = await handleMcp(ctx, body);
+        return send(out.status, out.body);
+      } catch (e) {
+        console.error("mcp failed:", e?.shortMessage ?? e?.message ?? e);
+        return send(500, { error: "INTERNAL", message: "The MCP request failed." });
+      }
     }
 
     try {
