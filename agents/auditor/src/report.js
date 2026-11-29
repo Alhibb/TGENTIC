@@ -6,6 +6,7 @@
 import { getAddress, parseAbi } from "viem";
 import { assessAgent } from "../../../gate/src/heuristics.js";
 import { manifestMessage } from "../../../gate/src/manifest.js";
+import { privateCounts } from "../../../gate/src/core.js";
 
 const receiptsAbi = parseAbi([
   "function score(address) view returns (uint256)",
@@ -27,10 +28,17 @@ const fetchManifest = async (gateUrl, agent) => {
 };
 
 /** Plain-language verdict derived only from the measured facts. */
-const summarize = ({ receipts, payers, counted, flagged, flags, manifest }) => {
-  if (receipts === 0n)
+const summarize = ({ receipts, payers, counted, flagged, flags, manifest, priv }) => {
+  const privN = priv ? BigInt(priv.receipts) : 0n;
+  if (receipts === 0n && privN === 0n)
     return "No paid work is recorded for this agent — there is nothing to verify, not even a baseline.";
-  const parts = [`${receipts.toString()} receipt${receipts === 1n ? "" : "s"} from ${payers.toString()} unique payer${payers === 1n ? "" : "s"}`];
+  const parts = [
+    receipts === 0n
+      ? "no public receipts"
+      : `${receipts.toString()} receipt${receipts === 1n ? "" : "s"} from ${payers.toString()} unique payer${payers === 1n ? "" : "s"}`,
+  ];
+  if (privN > 0n)
+    parts.push(`${privN.toString()} sealed receipt${privN === 1n ? "" : "s"} in the private set (payers withheld; composed score ${priv.scoreTotal})`);
   if (!counted) parts.push("bond below the counting threshold, so the score is hidden");
   if (flagged) parts.push(`manipulation heuristics flagged: ${flags.join(", ")}`);
   else parts.push("no manipulation flags");
@@ -46,13 +54,18 @@ const summarize = ({ receipts, payers, counted, flagged, flags, manifest }) => {
  * @param {string} o.gateUrl    gate base URL — manifest lookup + tally hint in the response
  * @param {string} o.agent      subject agent address
  * @param {object} o.auditor    { name, agentId? } identity claims about this auditor
+ * @param {string} [o.privateReceipts]  PrivateReceipts contract — when set, the sealed set is reported too
  */
-export async function buildReport({ publicClient, signer, tgentic, gateUrl, agent, auditor }) {
+export async function buildReport({ publicClient, signer, tgentic, gateUrl, agent, auditor, privateReceipts }) {
   const subject = getAddress(agent.toLowerCase());
   const read = (fn) => publicClient.readContract({ address: tgentic, abi: receiptsAbi, functionName: fn, args: [subject] });
-  const [score, bond, receipts, payers, reputation, risk, manifest] = await Promise.all([
+  const [score, bond, receipts, payers, reputation, risk, manifest, priv] = await Promise.all([
     "score", "bond", "receipts", "payers", "reputation",
-  ].map(read).concat([assessAgent(publicClient, { address: tgentic, agent: subject }), fetchManifest(gateUrl, subject)]));
+  ].map(read).concat([
+    assessAgent(publicClient, { address: tgentic, agent: subject }),
+    fetchManifest(gateUrl, subject),
+    privateCounts({ publicClient, privateReceipts }, subject),
+  ]));
 
   const counted = score > 0n;
   const report = {
@@ -67,12 +80,13 @@ export async function buildReport({ publicClient, signer, tgentic, gateUrl, agen
     financials: {
       score: score.toString(), reputation: reputation.toString(), receipts: receipts.toString(),
       payers: payers.toString(), bond: bond.toString(), counted,
+      ...(priv ? { private: priv } : {}),
     },
     risk: {
       flagged: risk.flagged, flags: risk.flags,
       topPayerShareBps: risk.topPayerShareBps, topAmount: String(risk.topAmount), intervalCount: risk.intervalCount,
     },
-    summary: summarize({ receipts, payers, counted, flagged: risk.flagged, flags: risk.flags, manifest }),
+    summary: summarize({ receipts, payers, counted, flagged: risk.flagged, flags: risk.flags, manifest, priv }),
     issuedAt: new Date().toISOString(),
   };
   const signature = await signer.signMessage({ message: manifestMessage(report) });

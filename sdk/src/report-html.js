@@ -77,6 +77,7 @@ a:hover { text-decoration:underline; }
     </div>
     ${row("raw reputation", esc(fin.reputation ?? "0"))}
     ${row("score counted", fin.counted ? "yes — bond meets the minimum" : "no — bond below the minimum")}
+    ${fin.private ? row("private set (sealed)", `${esc(fin.private.receipts)} receipts · ${esc(fin.private.payers)} payers · ${esc(fin.private.reputation)} reputation — composed score ${esc(fin.private.scoreTotal)}`) : ""}
   </section>
 
   <section>

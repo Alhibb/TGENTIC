@@ -7,6 +7,7 @@
 import { getAddress } from "viem";
 import { assessAgent } from "./heuristics.js";
 import { manifestHash, manifestMessage } from "./manifest.js";
+import { privateCounts } from "./core.js";
 import { renderReportHtml } from "../../sdk/src/report-html.js";
 import { USDG_DOMAIN, broadcastAuthorization, verifyAuthorization } from "./settle.js";
 
@@ -64,10 +65,17 @@ export function auditRequirements(ctx, price) {
   };
 }
 
-const summarize = ({ receipts, payers, counted, flagged, flags, manifest }) => {
-  if (receipts === 0n)
+const summarize = ({ receipts, payers, counted, flagged, flags, manifest, priv }) => {
+  const privN = priv ? BigInt(priv.receipts) : 0n;
+  if (receipts === 0n && privN === 0n)
     return "No paid work is recorded for this agent — there is nothing to verify, not even a baseline.";
-  const parts = [`${receipts.toString()} receipt${receipts === 1n ? "" : "s"} from ${payers.toString()} unique payer${payers === 1n ? "" : "s"}`];
+  const parts = [
+    receipts === 0n
+      ? "no public receipts"
+      : `${receipts.toString()} receipt${receipts === 1n ? "" : "s"} from ${payers.toString()} unique payer${payers === 1n ? "" : "s"}`,
+  ];
+  if (privN > 0n)
+    parts.push(`${privN.toString()} sealed receipt${privN === 1n ? "" : "s"} in the private set (payers withheld; composed score ${priv.scoreTotal})`);
   if (!counted) parts.push("bond below the counting threshold, so the score is hidden");
   if (flagged) parts.push(`manipulation heuristics flagged: ${flags.join(", ")}`);
   else parts.push("no manipulation flags");
@@ -79,9 +87,12 @@ const summarize = ({ receipts, payers, counted, flagged, flags, manifest }) => {
 export async function buildAuditReport(ctx, agent) {
   const subject = getAddress(agent.toLowerCase());
   const read = (fn) => ctx.publicClient.readContract({ address: ctx.tgentic, abi: receiptsAbi, functionName: fn, args: [subject] });
-  const [score, bond, receipts, payers, reputation, risk] = await Promise.all(
+  const [score, bond, receipts, payers, reputation, risk, priv] = await Promise.all(
     ["score", "bond", "receipts", "payers", "reputation"].map(read)
-      .concat([assessAgent(ctx.publicClient, { address: ctx.tgentic, agent: subject, fromBlock: ctx.detectFromBlock })]),
+      .concat([
+        assessAgent(ctx.publicClient, { address: ctx.tgentic, agent: subject, fromBlock: ctx.detectFromBlock }),
+        privateCounts(ctx, subject),
+      ]),
   );
   const m = ctx.manifests?.byAgent?.get(subject.toLowerCase());
   const manifest = m ? {
@@ -97,12 +108,13 @@ export async function buildAuditReport(ctx, agent) {
     financials: {
       score: score.toString(), reputation: reputation.toString(), receipts: receipts.toString(),
       payers: payers.toString(), bond: bond.toString(), counted,
+      ...(priv ? { private: priv } : {}),
     },
     risk: {
       flagged: risk.flagged, flags: risk.flags,
       topPayerShareBps: risk.topPayerShareBps, topAmount: String(risk.topAmount), intervalCount: risk.intervalCount,
     },
-    summary: summarize({ receipts, payers, counted, flagged: risk.flagged, flags: risk.flags, manifest }),
+    summary: summarize({ receipts, payers, counted, flagged: risk.flagged, flags: risk.flags, manifest, priv }),
     issuedAt: new Date().toISOString(),
     // Everything the buyer receives must be inside the signed document — a
     // field added after signing breaks the "body minus signature" invariant

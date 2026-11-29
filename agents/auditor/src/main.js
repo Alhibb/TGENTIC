@@ -30,11 +30,12 @@ const transport = http(rpcUrl);
 const publicClient = createPublicClient({ transport });
 const signer = createWalletClient({ account, transport });
 const auditor = { name: env.AUDITOR_NAME ?? "TGENTIC auditor", address: account.address, ...(env.AGENT_ID !== undefined ? { agentId: Number(env.AGENT_ID) } : {}) };
+const privateReceipts = env.PRIVATE_RECEIPTS_ADDRESS && isAddress(env.PRIVATE_RECEIPTS_ADDRESS) ? env.PRIVATE_RECEIPTS_ADDRESS : undefined;
 
 const port = Number(env.PORT ?? 4022);
 createApp({
   payTo, facilitatorUrl: need("FACILITATOR_URL"), amount, gateUrl,
-  buildReport: (agent) => buildReport({ publicClient, signer, tgentic, gateUrl, agent, auditor }),
+  buildReport: (agent) => buildReport({ publicClient, signer, tgentic, gateUrl, agent, auditor, privateReceipts }),
 }).listen(port, () => {
   console.log(`TGENTIC auditor on :${port} — GET /report?agent=0x… costs ${Number(amount) / 1e6} USDG, paid to ${payTo}.`);
 });

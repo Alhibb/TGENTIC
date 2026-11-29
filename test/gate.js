@@ -523,12 +523,26 @@ describe("gate", function () {
     const { generatePrivateKey, privateKeyToAccount } = await import("viem/accounts");
     ctx.detectFromBlock = 0n;
     ctx.audit = { account: privateKeyToAccount(generatePrivateKey()), settler: null, payTo: agent.address, amount: "10000", name: "test auditor" };
+    // Wire the sealed set too — the report must not ignore it.
+    const priv = await ethers.deployContract("PrivateReceipts", [await tm.getAddress()]);
+    const pol = await ethers.deployContract("Policy", [await priv.getAddress(), [gate.address], 1n]);
+    await priv.setPolicy(await pol.getAddress());
+    await pol.setPrivateReceipts(await priv.getAddress());
+    ctx.privateReceipts = await priv.getAddress();
+    ctx.privatePolicy = await pol.getAddress();
+    ctx.nullifierSalt = ethers.hexlify(ethers.randomBytes(32));
+    const gwc = ctx.walletClient;
+    ctx.signers = [{ address: gate.address, signMessage: ({ message }) => gwc.signMessage({ account: gate.address, message }) }];
     const txHash = await pay();
     await core.handleTally(ctx, { agent: agent.address, txHash, rating: 4, signature: await sign(payerW, txHash, 4) });
+    const privTx = await pay();
+    await core.handlePrivateTally(ctx, { agent: agent.address, txHash: privTx, rating: 5, signature: await payerW.signMessage({ message: core.privateFeedbackMessage({ chainId: ctx.chainId, agent: agent.address, txHash: privTx, rating: 5 }) }) });
     const report = await audit.buildAuditReport(ctx, agent.address);
     expect(report.type).to.equal("tgentic/audit-report/1");
     expect(report.subject.agent.toLowerCase()).to.equal(agent.address.toLowerCase());
     expect(report.tgentic.gate).to.be.a("string"); // the buyer-hint field is inside the signed doc
+    expect(report.financials.private.receipts).to.equal("1"); // sealed set inside the signed doc too
+    expect(report.summary).to.include("sealed");
     const signer = await recoverMessageAddress({ message: man.manifestMessage(report), signature: report.signature });
     expect(signer.toLowerCase()).to.equal(ctx.audit.account.address.toLowerCase());
     delete ctx.audit;
