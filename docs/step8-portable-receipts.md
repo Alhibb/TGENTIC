@@ -3,7 +3,11 @@
 > Public by default, private by choice. The receipt stays provable;
 > the payer can stay hidden — without breaking what the tally counts.
 
-Status: design draft. Nothing here is deployed. Open questions are marked
+Status: Phase A is DEPLOYED on mainnet (chain 4663) —
+`PrivateReceipts 0x37C3D92DfD3BC075f8646f468F527ef6716BE5C1`,
+private `Policy 0x40FD0a8E574da8Fc5dA82F289ae11cc8F12DA88A`
+(deployments/4663-private.json); `POST /tally/private` is live.
+Phase B (ZK) remains design-stage. Open questions are marked
 OPEN — this document is honest about what is decided and what is not.
 
 ## 1. What changes and what does not
