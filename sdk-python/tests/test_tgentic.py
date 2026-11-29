@@ -324,5 +324,56 @@ class Client(unittest.TestCase):
             self.assertLessEqual(hi - lo + 1, LOG_BLOCK_RANGE)
 
 
+class TrustCheck(unittest.TestCase):
+    """trust_check verdict math against a stubbed gate — no network."""
+
+    AGENT = "0x90F79bf6EB2c4f870365E785982E1f101E93b906"
+
+    def _stub(self, row=None, disputes=None):
+        import tgentic.gate as g
+        def fake(base, path):
+            if path.startswith("/agents/"):
+                return row or {"score": "500", "receipts": "3", "payers": "2",
+                               "bond": "100", "flags": []}
+            if path.startswith("/disputes"):
+                return {"disputes": disputes or []}
+            raise AssertionError(path)
+        self._orig = g._get
+        g._get = fake
+        self.addCleanup(setattr, g, "_get", self._orig)
+        return g
+
+    def test_clean_agent_clears(self):
+        g = self._stub()
+        v = g.trust_check("http://x", self.AGENT)
+        self.assertTrue(v["ok"])
+        self.assertEqual(v["reasons"], [])
+
+    def test_no_bond_fails_until_relaxed(self):
+        g = self._stub(row={"score": "500", "receipts": "3", "payers": "2", "bond": "0", "flags": []})
+        v = g.trust_check("http://x", self.AGENT)
+        self.assertFalse(v["ok"])
+        self.assertTrue(any("bond" in r for r in v["reasons"]))
+        self.assertTrue(g.trust_check("http://x", self.AGENT, require_bond=False)["ok"])
+
+    def test_flags_fail_unless_allowed(self):
+        g = self._stub(row={"score": "500", "receipts": "3", "payers": "2", "bond": "100",
+                            "flags": ["single-payer"]})
+        self.assertFalse(g.trust_check("http://x", self.AGENT)["ok"])
+        self.assertTrue(g.trust_check("http://x", self.AGENT, allow_flags=["single-payer"])["ok"])
+
+    def test_open_dispute_fails_unless_allowed(self):
+        g = self._stub(disputes=[{"state": "Pending"}, {"state": "Executed"}])
+        v = g.trust_check("http://x", self.AGENT)
+        self.assertFalse(v["ok"])
+        self.assertEqual(v["openDisputes"], 1)  # Executed is closed — doesn't count
+        self.assertTrue(g.trust_check("http://x", self.AGENT, allow_open_disputes=True)["ok"])
+
+    def test_min_bars(self):
+        g = self._stub(row={"score": "5", "receipts": "1", "payers": "1", "bond": "100", "flags": []})
+        self.assertFalse(g.trust_check("http://x", self.AGENT, min_score=10)["ok"])
+        self.assertFalse(g.trust_check("http://x", self.AGENT, min_receipts=2)["ok"])
+
+
 if __name__ == "__main__":
     unittest.main()

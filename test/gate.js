@@ -981,4 +981,134 @@ describe("gate", function () {
       server.close();
     }
   });
+
+  it("HTTP: /disputes is the public docket — proposals, defenses, rulings", async () => {
+    const receipts = await ethers.deployContract("Receipts", [await usdg.getAddress(), 0n]);
+    const policy = await ethers.deployContract("Policy", [await receipts.getAddress(), [gate.address, facil.address, payer.address], 2n]);
+    await receipts.setPolicy(await policy.getAddress());
+    ctx.policy = await policy.getAddress();
+    ctx.detectFromBlock = 0n;
+
+    // verifiers sign the proposal digest — sorted by recovered address
+    const signed = async (digest, signers) => {
+      const bytes = ethers.getBytes(digest);
+      const pairs = await Promise.all(signers.map(async (s) => {
+        const sig = await s.signMessage(bytes);
+        return { sig, addr: ethers.verifyMessage(bytes, sig) };
+      }));
+      pairs.sort((a, b) => BigInt(a.addr) < BigInt(b.addr) ? -1 : 1);
+      return pairs.map((p) => p.sig);
+    };
+    const reason = "wash trading";
+    const evidence = ethers.id("evidence: two self-transfers, ten minutes apart");
+    const sigs = await signed(await policy.proposalDigest(agent.address, 100n, ethers.id(reason), evidence), [gate, facil]);
+    await policy.proposeSlash(agent.address, 100n, reason, evidence, sigs);
+
+    const server = srv.createServer(ctx).listen(0);
+    await new Promise((r) => server.once("listening", r));
+    const base = `http://127.0.0.1:${server.address().port}`;
+    try {
+      const list = await (await fetch(`${base}/disputes`)).json();
+      expect(list.total).to.equal(1);
+      expect(list.policies).to.deep.equal([(await policy.getAddress()).toLowerCase()]);
+      expect(list.disputes[0].state).to.equal("Pending");
+      expect(list.disputes[0].agent).to.equal(agent.address);
+      expect(list.disputes[0].executable).to.equal(false); // window still open
+
+      const one = await (await fetch(`${base}/disputes/0`)).json();
+      expect(one.state).to.equal("Pending");
+      expect(one.defense).to.equal(null);
+      expect(one.resolution).to.equal(null);
+
+      // the accused opens a dispute — msg.sender must be the agent
+      const defense = ethers.id("defense: different integrations");
+      await policy.connect(agent).openDispute(0, defense);
+      const disputed = await (await fetch(`${base}/disputes/0`)).json();
+      expect(disputed.state).to.equal("Disputed");
+      expect(disputed.defense.disputeEvidence).to.equal(defense);
+
+      // the quorum rules — the ruling publishes
+      const rationale = ethers.id("ruling: evidence stands");
+      const rsigs = await signed(await policy.resolutionDigest(0, true, rationale), [gate, payer]);
+      await policy.resolveDispute(0, true, rationale, rsigs);
+      const ruled = await (await fetch(`${base}/disputes/0`)).json();
+      expect(ruled.state).to.equal("Resolved");
+      expect(ruled.executable).to.equal(true); // upheld — no more waiting
+      expect(ruled.resolution.upheld).to.equal(true);
+      expect(ruled.resolution.rationaleHash).to.equal(rationale);
+
+      // edges: unknown id → 404, non-numeric → 400, no crash either way
+      expect((await fetch(`${base}/disputes/9`)).status).to.equal(404);
+      expect((await fetch(`${base}/disputes/abc`)).status).to.equal(400);
+
+      // ?agent= filter narrows the docket
+      expect((await (await fetch(`${base}/disputes?agent=${agent.address}`)).json()).total).to.equal(1);
+      expect((await (await fetch(`${base}/disputes?agent=${other.address}`)).json()).total).to.equal(0);
+      expect((await fetch(`${base}/disputes?agent=0x123`)).status).to.equal(400);
+    } finally {
+      server.close();
+      delete ctx.policy;
+    }
+  });
+
+  it("HTTP: SDK trustCheck — one call answers 'should I transact'", async () => {
+    const { createGateClient } = await import("../sdk/src/gate.js");
+    ctx.detectFromBlock = 0n;
+    const txHash = await pay();
+    await core.handleTally(ctx, { agent: agent.address, txHash, rating: 5, signature: await sign(payerW, txHash, 5) });
+    const server = srv.createServer(ctx).listen(0);
+    await new Promise((r) => server.once("listening", r));
+    const client = createGateClient({ gateUrl: `http://127.0.0.1:${server.address().port}` });
+    try {
+      // strict by default: no bond → fails, and the reason names the clause
+      const strict = await client.trustCheck(agent.address);
+      expect(strict.ok).to.equal(false);
+      expect(strict.reasons.join()).to.include("bond");
+      // relax the bond clause → the same agent clears
+      const relaxed = await client.trustCheck(agent.address, { requireBond: false });
+      expect(relaxed.ok).to.equal(true);
+      expect(relaxed.score).to.equal((AMOUNT * 5n).toString());
+      // deposit a real bond → strict clears too
+      await usdg.transfer(agent.address, 100n);
+      await usdg.connect(agent).approve(await tm.getAddress(), 100n);
+      await tm.connect(agent).deposit(100n);
+      expect((await client.trustCheck(agent.address)).ok).to.equal(true);
+      // a flaggable history (3 receipts, one payer) fails on flags unless allowed
+      for (let i = 0; i < 2; i++) {
+        const h = await pay();
+        await core.handleTally(ctx, { agent: agent.address, txHash: h, rating: 4, signature: await sign(payerW, h, 4) });
+      }
+      const flagged = await client.trustCheck(agent.address);
+      expect(flagged.ok).to.equal(false);
+      expect(flagged.reasons.join()).to.include("single-payer");
+      // tolerate every flag it actually raised → the flags clause clears
+      expect((await client.trustCheck(agent.address, { allowFlags: flagged.flags })).ok).to.equal(true);
+      // caller-set bars: score and receipts thresholds
+      expect((await client.trustCheck(agent.address, { requireBond: false, minScore: "999999999999999999" })).ok).to.equal(false);
+      expect((await client.trustCheck(agent.address, { requireBond: false, minReceipts: 99n })).ok).to.equal(false);
+      // an open slash proposal counts against the counterparty
+      const receipts = await ethers.deployContract("Receipts", [await usdg.getAddress(), 0n]);
+      const policy = await ethers.deployContract("Policy", [await receipts.getAddress(), [gate.address, facil.address, payer.address], 2n]);
+      await receipts.setPolicy(await policy.getAddress());
+      ctx.policy = await policy.getAddress();
+      const signed = async (digest, signers) => {
+        const bytes = ethers.getBytes(digest);
+        const pairs = await Promise.all(signers.map(async (s) => {
+          const sig = await s.signMessage(bytes);
+          return { sig, addr: ethers.verifyMessage(bytes, sig) };
+        }));
+        pairs.sort((a, b) => BigInt(a.addr) < BigInt(b.addr) ? -1 : 1);
+        return pairs.map((p) => p.sig);
+      };
+      const sigs = await signed(await policy.proposalDigest(agent.address, 100n, ethers.id("wash trading"), ethers.id("e")), [gate, facil]);
+      await policy.proposeSlash(agent.address, 100n, "wash trading", ethers.id("e"), sigs);
+      const contested = await client.trustCheck(agent.address, { allowFlags: flagged.flags });
+      expect(contested.ok).to.equal(false);
+      expect(contested.openDisputes).to.equal(1);
+      expect((await client.trustCheck(agent.address, { allowFlags: flagged.flags, allowOpenDisputes: true })).ok).to.equal(true);
+    } finally {
+      server.close();
+      delete ctx.policy;
+    }
+  });
 });

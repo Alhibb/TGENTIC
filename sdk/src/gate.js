@@ -73,6 +73,37 @@ export function createGateClient({ gateUrl = DEFAULT_GATE, fetchImpl = fetch } =
     /** One agent: score, flags, identity — the 90% lookup in one call. */
     agent: (a) => call(`/agents/${addr(a)}`),
 
+    /** The dispute docket — every proposed slash, or one agent's (?agent=). */
+    disputes: (q = {}) => call(`/disputes${q.agent ? `?agent=${addr(q.agent)}` : ""}`),
+
+    /**
+     * Agent-to-agent trust negotiation (docs/agent-trust-negotiation.md):
+     * should I transact with this counterparty? A verdict from the public
+     * reads — same data the dapp shows, packed into a decision.
+     *   { minScore = 1n, minReceipts = 1n, requireBond = true,
+     *     allowFlags = [], allowOpenDisputes = false }
+     * `ok` is a convenience, not a black box — every failing clause is in
+     * `reasons` and the raw inputs come back for a caller's own policy.
+     */
+    async trustCheck(a, { minScore = 1n, minReceipts = 1n, requireBond = true, allowFlags = [], allowOpenDisputes = false } = {}) {
+      a = addr(a);
+      const [row, docket] = await Promise.all([api.agent(a), api.disputes({ agent: a }).catch(() => ({ disputes: [] }))]);
+      const flags = row.flags ?? [];
+      const open = (docket.disputes ?? []).filter((d) => d.state === "Pending" || d.state === "Disputed");
+      const reasons = [];
+      if (BigInt(row.score ?? 0) < BigInt(minScore)) reasons.push(`score ${row.score ?? 0} < ${minScore}`);
+      if (BigInt(row.receipts ?? 0) < BigInt(minReceipts)) reasons.push(`receipts ${row.receipts ?? 0} < ${minReceipts}`);
+      if (requireBond && !(BigInt(row.bond ?? 0) > 0n)) reasons.push("no bond on deposit");
+      const disallowed = flags.filter((f) => !allowFlags.includes(f));
+      if (disallowed.length) reasons.push(`flags: ${disallowed.join(", ")}`);
+      if (open.length && !allowOpenDisputes) reasons.push(`${open.length} open dispute(s)`);
+      return {
+        ok: reasons.length === 0, agent: a,
+        score: row.score ?? "0", receipts: row.receipts ?? "0", payers: row.payers ?? "0",
+        bond: row.bond ?? "0", flags, openDisputes: open.length, reasons,
+      };
+    },
+
     /** Manipulation heuristics — the same detector the dapp renders. */
     risk: (a) => call(`/risk?agent=${addr(a)}`),
 

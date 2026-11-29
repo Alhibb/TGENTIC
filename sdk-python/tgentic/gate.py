@@ -70,3 +70,60 @@ def tally_private(gate_url, agent, tx_hash, rating, signature):
         except Exception:
             msg = e.reason
         raise RuntimeError(f"gate {e.code}: {msg}") from None
+
+
+def _get(gate_url, path):
+    """GET a gate endpoint, decode JSON, raise RuntimeError on HTTP errors."""
+    req = urllib.request.Request(
+        gate_url.rstrip("/") + path,
+        headers={"User-Agent": "tgentic-sdk/0.1"},
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=30) as r:
+            return json.loads(r.read())
+    except urllib.error.HTTPError as e:
+        try:
+            detail = json.loads(e.read())
+            msg = detail.get("message") or detail.get("error") or e.reason
+        except Exception:
+            msg = e.reason
+        raise RuntimeError(f"gate {e.code}: {msg}") from None
+
+
+def trust_check(gate_url, agent, *, min_score=1, min_receipts=1,
+                require_bond=True, allow_flags=(), allow_open_disputes=False):
+    """Agent-to-agent trust negotiation (docs/agent-trust-negotiation.md):
+    should I transact with this counterparty? A verdict from the public
+    reads — the same data the dapp shows, packed into a decision.
+
+    `ok` is a convenience, not a black box — every failing clause is in
+    `reasons` and the raw inputs come back for a caller's own policy.
+    Byte-equivalent to the JS SDK's trustCheck.
+    """
+    agent = _checksum(agent)
+    row = _get(gate_url, f"/agents/{agent}")
+    try:
+        docket = _get(gate_url, f"/disputes?agent={agent}")
+    except RuntimeError:
+        docket = {"disputes": []}
+    flags = row.get("flags") or []
+    open_d = [d for d in docket.get("disputes", [])
+              if d.get("state") in ("Pending", "Disputed")]
+    reasons = []
+    if int(row.get("score") or 0) < int(min_score):
+        reasons.append(f"score {row.get('score') or 0} < {min_score}")
+    if int(row.get("receipts") or 0) < int(min_receipts):
+        reasons.append(f"receipts {row.get('receipts') or 0} < {min_receipts}")
+    if require_bond and not int(row.get("bond") or 0) > 0:
+        reasons.append("no bond on deposit")
+    disallowed = [f for f in flags if f not in allow_flags]
+    if disallowed:
+        reasons.append("flags: " + ", ".join(disallowed))
+    if open_d and not allow_open_disputes:
+        reasons.append(f"{len(open_d)} open dispute(s)")
+    return {
+        "ok": not reasons, "agent": agent,
+        "score": row.get("score") or "0", "receipts": row.get("receipts") or "0",
+        "payers": row.get("payers") or "0", "bond": row.get("bond") or "0",
+        "flags": flags, "openDisputes": len(open_d), "reasons": reasons,
+    }

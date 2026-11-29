@@ -61,6 +61,27 @@ this one file, so all surfaces stay consistent.
   routing now uses the parsed pathname with exact matches. Regression test
   covers both.
 
+### Step 9 additions — slash hardening + dispute window
+
+- **M1 — `submitSlash` lacked replay protection and left `reason` unsigned.**
+  The digest bound `(agent, amount, evidenceHash)` only, so the same signed
+  slash could be resubmitted and the recorded reason swapped for anything.
+  Fixed: `keccak256(bytes(reason))` joins the digest, `slashNonce` makes each
+  signed decision single-use, and `submitSlash` now also calls
+  `privateReceipts.slashPrivate` — a slashed agent must not keep a sealed
+  history in the composed score. Deployed on the v4 private layer.
+- **Dispute window (`proposeSlash → openDispute → resolveDispute →
+  finalizeSlash`).** Execution is gated behind `DISPUTE_WINDOW` (72h) rather
+  than undone afterwards — a burned bond cannot un-burn. Properties the
+  suite pins: `openDispute` is agent-only (`msg.sender == p.agent`) and dies
+  with the window; the resolution digest binds `(proposalId, uphold,
+  rationaleHash)` so verdicts cannot be swapped; a Disputed proposal leaves
+  that state exactly once, making resolution replay impossible; `Cancelled`
+  and `Executed` are terminal; `finalizeSlash` re-hashes `reason` against
+  the signed `reasonHash`. Proposal signatures consume `slashNonce`, same
+  single-use rule as direct slashes. `submitSlash` remains as the instant
+  path for uncontested cases.
+
 ### Informational (documented, not fixed — for the external reviewer)
 
 - **I1 — CEI ordering in `deposit()`.** The external `transferFrom` call

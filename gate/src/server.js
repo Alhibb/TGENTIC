@@ -30,6 +30,66 @@ const receiptsAbi = [
   { type: "function", name: "bond", stateMutability: "view", inputs: [{ name: "a", type: "address" }], outputs: [{ type: "uint256" }] },
 ];
 
+// Step 9 dispute flow — proposals live on the Policy contract(s), not on
+// Receipts. ctx.policy is the public-line policy, ctx.privatePolicy the sealed
+// one; a deployment may have either, both, or a policy old enough to lack the
+// functions entirely (proposals() reverts → treated as "no proposals").
+const SLASH_STATES = ["Pending", "Disputed", "Resolved", "Cancelled", "Executed"];
+const slashProposedEvent = { type: "event", name: "SlashProposed", inputs: [
+  { type: "uint256", name: "proposalId", indexed: true },
+  { type: "address", name: "agent", indexed: true },
+  { type: "uint256", name: "amount" },
+  { type: "bytes32", name: "evidenceHash" },
+  { type: "uint64", name: "executeAfter" },
+] };
+const disputeOpenedEvent = { type: "event", name: "DisputeOpened", inputs: [
+  { type: "uint256", name: "proposalId", indexed: true },
+  { type: "bytes32", name: "disputeEvidence", indexed: true },
+] };
+const disputeResolvedEvent = { type: "event", name: "DisputeResolved", inputs: [
+  { type: "uint256", name: "proposalId", indexed: true },
+  { type: "bool", name: "upheld" },
+  { type: "bytes32", name: "rationaleHash", indexed: true },
+] };
+const proposalAbi = [
+  { type: "function", name: "proposals", stateMutability: "view", inputs: [{ name: "id", type: "uint256" }], outputs: [
+    { name: "agent", type: "address" }, { name: "amount", type: "uint256" },
+    { name: "reasonHash", type: "bytes32" }, { name: "evidenceHash", type: "bytes32" },
+    { name: "disputeEvidence", type: "bytes32" }, { name: "proposedAt", type: "uint64" },
+    { name: "state", type: "uint8" },
+  ] },
+];
+
+const policiesOf = (ctx) => [...new Set([ctx.policy, ctx.privatePolicy].filter(Boolean).map((a) => a.toLowerCase()))];
+
+/** proposals(id) on one policy; null when the id doesn't exist or the
+ *  contract is too old to have the function at all. A public struct getter
+ *  decodes positionally — no named keys — so we map by index. */
+async function readProposal(ctx, policy, id) {
+  try {
+    const p = await ctx.publicClient.readContract({ address: policy, abi: proposalAbi, functionName: "proposals", args: [id] });
+    if (!p || !p[0] || p[0] === "0x0000000000000000000000000000000000000000") return null;
+    return { agent: p[0], amount: p[1], reasonHash: p[2], evidenceHash: p[3], disputeEvidence: p[4], proposedAt: p[5], state: p[6] };
+  } catch {
+    return null;
+  }
+}
+
+function proposalRow(ctx, policy, id, p) {
+  // ABI ints decode to number OR bigint depending on width — normalize both.
+  const stateCode = Number(p.state);
+  const proposedAt = BigInt(p.proposedAt);
+  const executeAfter = proposedAt + 72n * 3600n;
+  const now = BigInt(Math.floor(Date.now() / 1000));
+  return {
+    policy, proposalId: id.toString(), agent: p.agent, amount: p.amount.toString(),
+    reasonHash: p.reasonHash, evidenceHash: p.evidenceHash,
+    disputeEvidence: p.disputeEvidence, proposedAt: proposedAt.toString(),
+    executeAfter: executeAfter.toString(), state: SLASH_STATES[stateCode] ?? "Unknown", stateCode,
+    executable: (stateCode === 0 && now >= executeAfter) || stateCode === 2,
+  };
+}
+
 /** One marketplace row: contract reads + manipulation flags + manifest identity.
  *  Shared by GET /agents (the index) and GET /agents/<addr> (the lookup). */
 async function agentRow(ctx, agent, mine) {
@@ -236,7 +296,7 @@ export function createServer(ctx, { allowedOrigin = "*", webDist = "", ratePerMi
     // Costly paths get an application-layer request budget — the chain sequences
     // first-come-first-served, so there is no fee market to lean on. Placed before
     // the handlers it covers: anything that returns earlier is intentionally free.
-    if ((req.method === "POST" && (pathname === "/tally" || pathname === "/tally/private" || pathname === "/settle")) || (req.method === "GET" && (pathname === "/risk" || pathname === "/agents" || pathname.startsWith("/agents/") || pathname.startsWith("/payers/") || pathname === "/audit/report" || pathname === "/audit/quote"))) {
+    if ((req.method === "POST" && (pathname === "/tally" || pathname === "/tally/private" || pathname === "/settle")) || (req.method === "GET" && (pathname === "/risk" || pathname === "/agents" || pathname.startsWith("/agents/") || pathname.startsWith("/payers/") || pathname === "/audit/report" || pathname === "/audit/quote" || pathname === "/disputes" || pathname.startsWith("/disputes/")))) {
       if (!allow(clientIp(req), ratePerMinute)) return send(429, { error: "RATE_LIMITED", message: "Too many requests this minute." });
     }
 
@@ -323,6 +383,57 @@ export function createServer(ctx, { allowedOrigin = "*", webDist = "", ratePerMi
       } catch (e) {
         console.error("payer lookup failed:", e?.shortMessage ?? e?.message ?? e);
         return send(500, { error: "INTERNAL", message: "The payer lookup failed." });
+      }
+    }
+
+    // Step 9: every proposed slash, its window, and where it stands — the
+    // public docket. Proposals live on Policy contracts; each wired policy is
+    // scanned and tagged so public-line and sealed-line disputes coexist.
+    if (req.method === "GET" && pathname === "/disputes") {
+      const q = new URL(req.url, "https://x").searchParams;
+      const agentFilter = q.get("agent");
+      if (agentFilter !== null && !/^0x[0-9a-fA-F]{40}$/.test(agentFilter))
+        return send(400, { error: "BAD_AGENT", message: "Send ?agent=0x… (an address) or omit it." });
+      const want = agentFilter?.toLowerCase();
+      try {
+        const disputes = [];
+        for (const policy of policiesOf(ctx)) {
+          const logs = await ctx.publicClient.getLogs({ address: policy, events: [slashProposedEvent], fromBlock: ctx.detectFromBlock ?? DEFAULT_FROM_BLOCK, blockRange: LOG_BLOCK_RANGE });
+          for (const l of logs) {
+            const p = await readProposal(ctx, policy, l.args.proposalId);
+            if (p && (!want || p.agent.toLowerCase() === want)) disputes.push(proposalRow(ctx, policy, l.args.proposalId, p));
+          }
+        }
+        return send(200, { disputes, total: disputes.length, policies: policiesOf(ctx), ...(want ? { agent: want } : {}) });
+      } catch (e) {
+        console.error("disputes failed:", e?.shortMessage ?? e?.message ?? e);
+        return send(500, { error: "INTERNAL", message: "The disputes read failed." });
+      }
+    }
+
+    // One proposal, fully resolved: on-chain state plus the lifecycle events —
+    // the defense the accused filed and the ruling the quorum published.
+    if (req.method === "GET" && pathname.startsWith("/disputes/")) {
+      const raw = decodeSeg(pathname.slice("/disputes/".length));
+      if (raw === null || !/^\d+$/.test(raw)) return send(400, { error: "BAD_INPUT", message: "Send a numeric proposal id: /disputes/0" });
+      const id = BigInt(raw);
+      try {
+        for (const policy of policiesOf(ctx)) {
+          const p = await readProposal(ctx, policy, id);
+          if (!p) continue;
+          const [opened, resolved] = await Promise.all([
+            ctx.publicClient.getLogs({ address: policy, events: [disputeOpenedEvent], args: { proposalId: id }, fromBlock: ctx.detectFromBlock ?? DEFAULT_FROM_BLOCK, blockRange: LOG_BLOCK_RANGE }),
+            ctx.publicClient.getLogs({ address: policy, events: [disputeResolvedEvent], args: { proposalId: id }, fromBlock: ctx.detectFromBlock ?? DEFAULT_FROM_BLOCK, blockRange: LOG_BLOCK_RANGE }),
+          ]);
+          const row = proposalRow(ctx, policy, id, p);
+          row.defense = opened.length ? { disputeEvidence: opened[0].args.disputeEvidence, txHash: opened[0].transactionHash } : null;
+          row.resolution = resolved.length ? { upheld: resolved[0].args.upheld, rationaleHash: resolved[0].args.rationaleHash, txHash: resolved[0].transactionHash } : null;
+          return send(200, row);
+        }
+        return send(404, { error: "NOT_FOUND", message: "No proposal with that id on a wired policy." });
+      } catch (e) {
+        console.error("dispute lookup failed:", e?.shortMessage ?? e?.message ?? e);
+        return send(500, { error: "INTERNAL", message: "The dispute lookup failed." });
       }
     }
 

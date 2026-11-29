@@ -148,7 +148,7 @@ TASKS = [
         "title": "Auditor registry + evidence endpoint",
         "what": "DISPUTE_AUDITORS registry; GET /disputes/{id}/evidence — public parts free, sealed parts behind a grant signed by the evidence owner (grants.js substrate exists).",
         "files": ["gate/src/server.js", "gate/src/main.js"],
-        "check": {"kind": "grep", "file": "gate/src/server.js", "pattern": "evidence"},
+        "check": {"kind": "grep", "file": "gate/src/server.js", "pattern": "DISPUTE_AUDITORS|disputeAuditors"},
         "accept": "auditors read evidence, control nothing",
     },
     {
@@ -165,7 +165,7 @@ TASKS = [
         "what": "view-grant signed by the evidence owner opens sealed evidence for a registered auditor; a wrong-scope or expired grant does not.",
         "files": ["test/gate.js"],
         "check": {"kind": "all", "of": [
-            {"kind": "grep", "file": "test/gate.js", "pattern": "auditor|grant"},
+            {"kind": "grep", "file": "test/gate.js", "pattern": "disputes/0/evidence|/evidence|DISPUTE_AUDITORS"},
             {"kind": "command", "cmd": "npx hardhat test test/gate.js"},
         ]},
         "accept": "grant-gated access green",
