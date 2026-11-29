@@ -1,7 +1,9 @@
-"""Manipulation heuristics — the same detector the gate, dapp, TS SDK and the
-on-chain Heuristics contract run. Flags are heuristics, not verdicts.
+"""Manipulation heuristics — the same detector the gate, dapp and TS SDK run.
+Flags are heuristics, not verdicts.
 
-Port of sdk/src/flags.js — keep thresholds identical across SDKs.
+Port of sdk/src/flags.js — keep thresholds identical across SDKs. (The
+on-chain Heuristics contract implements only the single-payer and
+repeat-heavy subset — timing and amount heuristics don't fit a view call.)
 """
 
 
@@ -10,7 +12,11 @@ def compute_flags(logs, agent=None):
     Returns a dict of signals and the flags list."""
     seen = {}
     for l in logs:
-        key = str(l.get("tx_hash") or "").lower() or f"log-{len(seen)}"
+        # Fallback key must be content-derived, not position-derived — a
+        # positional key (log-N) dedupes permuted histories differently.
+        # Mirrors sdk/src/flags.js exactly.
+        tx = str(l.get("tx_hash") or "").lower()
+        key = tx if tx else f"log-{l['block_number']}-{str(l['payer']).lower()}-{l['amount']}"
         if key not in seen:
             seen[key] = l
     logs = sorted(seen.values(), key=lambda l: l["block_number"])

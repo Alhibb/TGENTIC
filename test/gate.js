@@ -667,6 +667,13 @@ describe("gate", function () {
     try {
       // malformed percent-encoding
       for (const u of ["/foo%bar", "/%ZZ", "/%E0%A4%A"]) expect((await fetch(`${base}${u}`)).status).to.equal(400);
+      // malformed %-encoding inside an address segment must 400, not hang —
+      // decodeURIComponent throws URIError, which outside a handler's try is a
+      // rejection that leaves the response unsent.
+      for (const u of ["/agents/%e0", "/payers/%e0"])
+        expect((await fetch(`${base}${u}`, { signal: AbortSignal.timeout(3000) })).status).to.equal(400);
+      // /audit/ falls through to the app — must still respond, not hang
+      expect((await fetch(`${base}/audit/%e0`, { signal: AbortSignal.timeout(3000) })).status).to.be.lessThan(500);
       // control chars and null bytes (would throw inside header values / fs calls)
       for (const u of ["/x%0d%0a.html", "/%0a.html", "/%00", "/x%09.html"]) expect((await fetch(`${base}${u}`)).status).to.equal(400);
       // traversal stays inside the root and falls back to index.html

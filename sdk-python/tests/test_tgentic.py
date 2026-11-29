@@ -61,6 +61,16 @@ class Flags(unittest.TestCase):
                            _log(2, "0x" + "1" * 40, tx=tx)])
         self.assertEqual(r["receipts"], 1)
 
+    def test_dedupe_key_is_content_derived(self):
+        # Logs without a tx hash dedupe by content (block+payer+amount), not
+        # position — a positional key (log-N) let a permuted duplicate evade
+        # dedupe (the same bug fuzz-sim found in flags.js).
+        a = _log(100, "0x" + "1" * 40, amount=1000, tx="")
+        a_dup = dict(a)                     # same content, later position
+        b = _log(200, "0x" + "2" * 40, amount=2000, tx="")
+        self.assertEqual(compute_flags([a, b, a_dup])["receipts"], 2)
+        self.assertEqual(compute_flags([a, a_dup, b])["receipts"], 2)
+
     def test_single_payer(self):
         p = "0x" + "9" * 40
         r = compute_flags([_log(i * 100, p, amount=i * 1000, tx=f"0x{i:064x}")

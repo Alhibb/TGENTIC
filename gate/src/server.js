@@ -189,6 +189,9 @@ export function createServer(ctx, { allowedOrigin = "*", webDist = "", ratePerMi
     // Humans get the dapp page for the same data — raw JSON is for clients.
     const browser = req.headers.accept?.includes("text/html");
     const dapp = (hash) => res.writeHead(302, { location: `/app#${hash}`, ...SECURITY_HEADERS }).end();
+    // decodeURIComponent throws URIError on malformed %-encoding — outside a
+    // try that becomes a hanging request, not a 400.
+    const decodeSeg = (s) => { try { return decodeURIComponent(s).trim(); } catch { return null; } };
 
     if (req.method === "GET" && pathname === "/manifests") {
       if (browser) return dapp("/directory");
@@ -256,8 +259,8 @@ export function createServer(ctx, { allowedOrigin = "*", webDist = "", ratePerMi
     // The single-agent lookup — the 90% public API call: one curl, one row.
     // Same shape as a GET /agents entry; an unlisted agent reads as zeros.
     if (req.method === "GET" && pathname.startsWith("/agents/")) {
-      const raw = decodeURIComponent(pathname.slice("/agents/".length)).trim();
-      if (!/^0x[0-9a-fA-F]{40}$/.test(raw)) return send(400, { error: "BAD_AGENT", message: "Send a 20-byte hex address: /agents/0x…" });
+      const raw = decodeSeg(pathname.slice("/agents/".length));
+      if (raw === null || !/^0x[0-9a-fA-F]{40}$/.test(raw)) return send(400, { error: "BAD_AGENT", message: "Send a 20-byte hex address: /agents/0x…" });
       const agent = getAddress(raw.toLowerCase());
       if (browser) return dapp(`/audit/${agent}`);
       try {
@@ -274,8 +277,8 @@ export function createServer(ctx, { allowedOrigin = "*", webDist = "", ratePerMi
     // how it rated. Public chain data; a valid viewing grant turns the answer
     // into a delegated read the marketplace can show consent for.
     if (req.method === "GET" && pathname.startsWith("/payers/")) {
-      const raw = decodeURIComponent(pathname.slice("/payers/".length)).trim();
-      if (!/^0x[0-9a-fA-F]{40}$/.test(raw)) return send(400, { error: "BAD_PAYER", message: "Send a 20-byte hex address: /payers/0x…" });
+      const raw = decodeSeg(pathname.slice("/payers/".length));
+      if (raw === null || !/^0x[0-9a-fA-F]{40}$/.test(raw)) return send(400, { error: "BAD_PAYER", message: "Send a 20-byte hex address: /payers/0x…" });
       const payer = getAddress(raw.toLowerCase());
       try {
         const logs = await ctx.publicClient.getLogs({ address: ctx.tgentic, events: talliedEvents, args: { payer }, fromBlock: ctx.detectFromBlock ?? DEFAULT_FROM_BLOCK, blockRange: LOG_BLOCK_RANGE });
@@ -310,8 +313,8 @@ export function createServer(ctx, { allowedOrigin = "*", webDist = "", ratePerMi
     // the landing page. (/audit/report and /audit/quote are API routes, matched above.)
     if (req.method === "GET" && pathname === "/audit") return dapp("/audit");
     if (req.method === "GET" && pathname.startsWith("/audit/")) {
-      const p = decodeURIComponent(pathname.slice("/audit/".length)).trim();
-      if (/^0x[0-9a-fA-F]{40}$/.test(p)) return dapp(`/audit/${p}`);
+      const p = decodeSeg(pathname.slice("/audit/".length));
+      if (p !== null && /^0x[0-9a-fA-F]{40}$/.test(p)) return dapp(`/audit/${p}`);
     }
 
     // Step 7: live reputation stream — Tallied events as they land on chain,
