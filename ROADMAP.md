@@ -100,18 +100,25 @@ A score is only useful if it binds to the agent you are actually talking to.
 **Done means:** reputation is not something you look at — it is something
 your stack reacts to.
 
-## Step 8 — Portable receipts
+## Step 8 — Portable receipts (Phase A shipped on mainnet)
 
 Public by default, private by choice. The receipt stays provable; the
 payer can stay hidden — without breaking what the tally counts.
 
-- [ ] Receipt commitments in an incremental Merkle tree, with nullifiers designed so unique-payer counting survives (same payer, same agent → same nullifier)
-- [ ] Hybrid flow: public receipts stay as they are; a payer may opt a receipt into the private set
-- [ ] Proof stack: Noir + Barretenberg — MIT/Apache-licensed, universal SRS, no per-circuit trusted setup
-- [ ] Batched proofs: one on-chain verification for many receipts (a single verification is 6–8× a Groth16 check, so receipts amortize)
-- [ ] Relayer for private receipts, so the fee payer is not revealed
-- [ ] Off-chain verification for portable receipt display — no RPC required
-- [ ] Research: selective disclosure beyond the payer (prove a receipt exists without revealing the amount)
+Phase A — hidden from the public, visible to the quorum — is **live**:
+`PrivateReceipts 0x92854022E24d238160e350F096a48114af198432` + dispute-enabled
+`Policy 0x63ea3630A269d86a5Ab191bEa9c7fb2932B1C852` on chain 4663, first
+sealed receipt tallied (receipt #1). Phase B — hidden from everyone,
+including the quorum — is the ZK design in
+`docs/step8-portable-receipts.md`.
+
+- [x] Receipt commitments in an incremental Merkle tree, with nullifiers designed so unique-payer counting survives (same payer, same agent → same nullifier) — `filledSubtrees`/`portableRoot`/`knownRoot` + `verifyProof` on-chain; Phase A derives the nullifier with a gate salt, Phase B computes it in-circuit
+- [x] Hybrid flow: public receipts stay as they are; a payer may opt a receipt into the private set — `PrivateReceipts` is a sibling of the untouched v2 state layer; opt-in per receipt
+- [ ] Proof stack: Noir + Barretenberg — MIT/Apache-licensed, universal SRS, no per-circuit trusted setup (Phase B)
+- [ ] Batched proofs: one on-chain verification for many receipts (a single verification is 6–8× a Groth16 check, so receipts amortize) (Phase B)
+- [ ] Relayer for private receipts, so the fee payer is not revealed (Phase B)
+- [ ] Off-chain verification for portable receipt display — no RPC required (Phase B; Phase A's `verifyProof` is a contract view — eth_call only)
+- [ ] Research: selective disclosure beyond the payer (prove a receipt exists without revealing the amount) (Phase B)
 
 **Done means:** an agent can carry its work history anywhere, and a payer
 can stay private without weakening the tally.
