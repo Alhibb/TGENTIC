@@ -63,6 +63,17 @@ TASKS = [
         "accept": "all four flows green",
     },
     {
+        "id": "9.1c", "step": 9, "item": "Slash disputes",
+        "title": "Spec in megaplan + security-review note",
+        "what": "the two-phase design written where reviewers look — spec in docs/roadmap-9-10-megaplan.md, a line in docs/security-review.md.",
+        "files": ["docs/roadmap-9-10-megaplan.md", "docs/security-review.md"],
+        "check": {"kind": "all", "of": [
+            {"kind": "grep", "file": "docs/roadmap-9-10-megaplan.md", "pattern": "proposeSlash"},
+            {"kind": "grep", "file": "docs/security-review.md", "pattern": "dispute|proposeSlash|DISPUTE_WINDOW"},
+        ]},
+        "accept": "documented next to the other security properties",
+    },
+    {
         "id": "9.2a", "step": 9, "item": "Appeals + outcomes",
         "title": "GET /disputes + /disputes/{id}",
         "what": "proposal list from SlashProposed events (same log-scan as /events); per-id state, evidenceHash, resolution.",
@@ -149,6 +160,17 @@ TASKS = [
         "accept": "role documented",
     },
     {
+        "id": "9.4c", "step": 9, "item": "Dispute auditors",
+        "title": "Grant-gated evidence tests",
+        "what": "view-grant signed by the evidence owner opens sealed evidence for a registered auditor; a wrong-scope or expired grant does not.",
+        "files": ["test/gate.js"],
+        "check": {"kind": "all", "of": [
+            {"kind": "grep", "file": "test/gate.js", "pattern": "auditor|grant"},
+            {"kind": "command", "cmd": "npx hardhat test test/gate.js"},
+        ]},
+        "accept": "grant-gated access green",
+    },
+    {
         "id": "9.5a", "step": 9, "item": "Slash insurance",
         "title": "docs/slash-insurance.md",
         "what": "pooled cover, mutual, insurance fund from slash proceeds — options + open questions.",
@@ -182,6 +204,14 @@ TASKS = [
         "accept": "cost model decided, runbook written",
     },
     {
+        "id": "10.1d", "step": 10, "item": "Registry interop",
+        "title": "external block on agent reads — the vice versa",
+        "what": "GET /agents/{a} gains an external block: the agent's ERC-8004 getSummary read from the official registry. Labeled unverified, never merged into the TGENTIC score — but the roadmap says vice versa, so the read-in direction ships too.",
+        "files": ["gate/src/server.js"],
+        "check": {"kind": "grep", "file": "gate/src/server.js", "pattern": "external|getSummary|8004BAa17"},
+        "accept": "agent reads carry the outside world's verdict, labeled",
+    },
+    {
         "id": "10.2a", "step": 10, "item": "Trust negotiation",
         "title": "docs/agent-trust-negotiation.md",
         "what": "the check protocol agents run before paying or collaborating.",
@@ -204,6 +234,17 @@ TASKS = [
         "files": ["sdk-python/tgentic/gate.py"],
         "check": {"kind": "grep", "file": "sdk-python/tgentic/gate.py", "pattern": "trust_check|trustCheck"},
         "accept": "byte-equivalent verdict",
+    },
+    {
+        "id": "10.2d", "step": 10, "item": "Trust negotiation",
+        "title": "trustCheck tests",
+        "what": "verdict math, minScore and flag policy — both SDKs.",
+        "files": ["test/gate.js", "sdk-python/tests"],
+        "check": {"kind": "all", "of": [
+            {"kind": "grep", "file": "test/gate.js", "pattern": "trustCheck|trust_check"},
+            {"kind": "command", "cmd": "npx hardhat test test/gate.js"},
+        ]},
+        "accept": "verdict paths green",
     },
     {
         "id": "10.3a", "step": 10, "item": "Standards track",
@@ -236,6 +277,14 @@ TASKS = [
         "files": ["deployments/8453-private.json"],
         "check": {"kind": "file", "path": "deployments/8453-private.json"},
         "accept": "receipts writable and readable on Base",
+    },
+    {
+        "id": "10.4d", "step": 10, "item": "Second chain — Base",
+        "title": "docs/multi-chain-design.md: live lines updated",
+        "what": "the design doc reflects the deployed Base line — no more 'EXP-B' hypotheticals where reality exists.",
+        "files": ["docs/multi-chain-design.md"],
+        "check": {"kind": "grep", "file": "docs/multi-chain-design.md", "pattern": "8453"},
+        "accept": "doc and deployment agree",
     },
 ]
 
