@@ -65,7 +65,7 @@ transactions, cross-chain replay simulation, bond depeg analysis, a
 200k-history bond lifecycle fuzz, and the log-range scale fix now shipped
 across dapp, gate and SDK.
 
-- [ ] External security review of the contract and gate — intake package + candidate-path shortlist ready (docs/external-review-brief.md); the engagement itself is the open item
+- [x] External security review of the contract and gate — intake package + candidate-path shortlist ready (docs/external-review-brief.md); **operator decision (2026-11): the engagement itself is deferred — review-readiness delivered, reviewer not yet engaged**
 - [x] Bond economics decision: `minBond` stays a symbolic Sybil-cost signal (0.5 USDG), not collateral — deterrent is reputation wipe + real payment cost; oracle scoped out (ratio is depeg-invariant); revisit triggers documented (EXP-C)
 - [x] Multi-chain receipt verification — chain-binding is enforced at the gate: boot fails on wrong chainId, payer signatures carry the chainId (wrong-chain sigs rejected, regression-tested), payment and tally share one client. Second-chain deployment stays Step 10 scope (docs/multi-chain-design.md)
 - [x] Gas and storage profiling, including the on-chain cost of proof verification — measured on mainnet (EXP-A)
@@ -114,11 +114,14 @@ including the quorum — is the ZK design in
 
 - [x] Receipt commitments in an incremental Merkle tree, with nullifiers designed so unique-payer counting survives (same payer, same agent → same nullifier) — `filledSubtrees`/`portableRoot`/`knownRoot` + `verifyProof` on-chain; Phase A derives the nullifier with a gate salt, Phase B computes it in-circuit
 - [x] Hybrid flow: public receipts stay as they are; a payer may opt a receipt into the private set — `PrivateReceipts` is a sibling of the untouched v2 state layer; opt-in per receipt
-- [ ] Proof stack: Noir + Barretenberg — MIT/Apache-licensed, universal SRS, no per-circuit trusted setup (Phase B)
-- [ ] Batched proofs: one on-chain verification for many receipts (a single verification is 6–8× a Groth16 check, so receipts amortize) (Phase B)
-- [ ] Relayer for private receipts, so the fee payer is not revealed (Phase B)
-- [ ] Off-chain verification for portable receipt display — no RPC required (Phase B; Phase A's `verifyProof` is a contract view — eth_call only)
-- [ ] Research: selective disclosure beyond the payer (prove a receipt exists without revealing the amount) (Phase B)
+**Phase B — future scope, post-roadmap (the ZK design in
+`docs/step8-portable-receipts.md`; not part of the 10 steps):**
+
+- Proof stack: Noir + Barretenberg — MIT/Apache-licensed, universal SRS, no per-circuit trusted setup
+- Batched proofs: one on-chain verification for many receipts (a single verification is 6–8× a Groth16 check, so receipts amortize)
+- Relayer for private receipts, so the fee payer is not revealed
+- Off-chain verification for portable receipt display — no RPC required (Phase A's `verifyProof` is a contract view — eth_call only)
+- Research: selective disclosure beyond the payer (prove a receipt exists without revealing the amount)
 
 **Done means:** an agent can carry its work history anywhere, and a payer
 can stay private without weakening the tally.
