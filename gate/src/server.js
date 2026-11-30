@@ -2,7 +2,7 @@ import http from "node:http";
 import fs from "node:fs";
 import path from "node:path";
 import { getAddress } from "viem";
-import { GateError, handleTally, handlePrivateTally, privateCounts } from "./core.js";
+import { GateError, handleTally, handlePrivateTally, prepareTally, privateCounts } from "./core.js";
 import { assessAgent, computeFlags, DEFAULT_FROM_BLOCK, LOG_BLOCK_RANGE } from "./heuristics.js";
 import { handleMcp, MAX_BATCH } from "./mcp.js";
 import { manifestHash } from "./manifest.js";
@@ -322,7 +322,7 @@ export function createServer(ctx, { allowedOrigin = "*", webDist = "", ratePerMi
     // Costly paths get an application-layer request budget — the chain sequences
     // first-come-first-served, so there is no fee market to lean on. Placed before
     // the handlers it covers: anything that returns earlier is intentionally free.
-    if ((req.method === "POST" && (pathname === "/tally" || pathname === "/tally/private" || pathname === "/settle")) || (req.method === "GET" && (pathname === "/risk" || pathname === "/agents" || pathname.startsWith("/agents/") || pathname.startsWith("/payers/") || pathname === "/audit/report" || pathname === "/audit/quote" || pathname === "/disputes" || pathname.startsWith("/disputes/") || pathname.startsWith("/erc8004/feedback/")))) {
+    if ((req.method === "POST" && (pathname === "/tally" || pathname === "/tally/private" || pathname === "/settle")) || (req.method === "GET" && (pathname === "/risk" || pathname === "/agents" || pathname.startsWith("/agents/") || pathname.startsWith("/payers/") || pathname === "/audit/report" || pathname === "/audit/quote" || pathname === "/tally/prepare" || pathname === "/disputes" || pathname.startsWith("/disputes/") || pathname.startsWith("/erc8004/feedback/")))) {
       if (!allow(clientIp(req), ratePerMinute)) return send(429, { error: "RATE_LIMITED", message: "Too many requests this minute." });
     }
 
@@ -635,6 +635,20 @@ export function createServer(ctx, { allowedOrigin = "*", webDist = "", ratePerMi
         if (!res.writableEnded && !res.destroyed) res.end();
       }, sseDurationMs);
       return;
+    }
+
+    // The x402 conversion path: a settled payment already carries everything a
+    // receipt needs — this derives payer/agent/amount and hands back the exact
+    // message to sign so the buyer's purchase can become their rating.
+    if (req.method === "GET" && pathname === "/tally/prepare") {
+      const q = new URL(req.url, "https://x").searchParams;
+      try {
+        return send(200, await prepareTally(ctx, { txHash: q.get("txHash"), agent: q.get("agent"), rating: q.get("rating") }));
+      } catch (e) {
+        if (e instanceof GateError) return send(e.status, { error: e.code, message: e.message });
+        console.error("tally/prepare failed:", e?.shortMessage ?? e?.message ?? e);
+        return send(500, { error: "INTERNAL", message: "The prepare failed." });
+      }
     }
 
     if (req.method === "GET" && pathname === "/risk") {

@@ -72,6 +72,46 @@ def tally_private(gate_url, agent, tx_hash, rating, signature):
         raise RuntimeError(f"gate {e.code}: {msg}") from None
 
 
+def tally_prepare(gate_url, tx_hash, *, rating=None, agent=None):
+    """GET /tally/prepare — the x402 post-purchase rating path. The settled
+    payment tx already carries everything a receipt needs; this returns the
+    exact message to sign (`message` when rating is given, else
+    `messageTemplate`) plus the POST body. Sign `message` with the payer key
+    and pass it to tally() to file the receipt."""
+    qs = f"?txHash={tx_hash}"
+    if rating is not None:
+        qs += f"&rating={int(rating)}"
+    if agent is not None:
+        qs += f"&agent={_checksum(agent)}"
+    return _get(gate_url, f"/tally/prepare{qs}")
+
+
+def tally(gate_url, agent, tx_hash, rating, signature, manifest=None):
+    """POST /tally — file the receipt on-chain. signature: hex EIP-191 by the
+    payer over the feedback message (see tally_prepare's `message`). Pass the
+    manifest from tally_prepare unchanged when present — it binds the receipt
+    to the agent's registered identity."""
+    body = json.dumps(
+        {"agent": _checksum(agent), "txHash": tx_hash, "rating": rating,
+         "signature": signature, **({"manifest": manifest} if manifest else {})}
+    ).encode()
+    req = urllib.request.Request(
+        gate_url.rstrip("/") + "/tally", data=body,
+        headers={"Content-Type": "application/json",
+                 "User-Agent": "tgentic-sdk/0.1"},
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=30) as r:
+            return json.loads(r.read())
+    except urllib.error.HTTPError as e:
+        try:
+            detail = json.loads(e.read())
+            msg = detail.get("message") or detail.get("error") or e.reason
+        except Exception:
+            msg = e.reason
+        raise RuntimeError(f"gate {e.code}: {msg}") from None
+
+
 def _get(gate_url, path):
     """GET a gate endpoint, decode JSON, raise RuntimeError on HTTP errors."""
     req = urllib.request.Request(

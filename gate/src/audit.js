@@ -121,7 +121,7 @@ export async function buildAuditReport(ctx, agent) {
     // that offline verification depends on.
     tgentic: {
       gate: "https://www.tgentic.xyz/tally",
-      next: "Take the transaction hash from the PAYMENT-RESPONSE header, sign the TGENTIC feedback message with the wallet that paid, and POST it to the gate — that is how this audit becomes a receipt.",
+      next: "Take the transaction hash from the PAYMENT-RESPONSE header and GET https://www.tgentic.xyz/tally/prepare?txHash=<tx>&rating=<1-5> — sign the returned message with the wallet that paid and POST it to /tally. That is how this audit becomes a receipt.",
     },
   };
   const signature = await a.account.signMessage({ message: manifestMessage(report) });

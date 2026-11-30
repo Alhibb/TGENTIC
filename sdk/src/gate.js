@@ -198,6 +198,29 @@ export function createGateClient({ gateUrl = DEFAULT_GATE, fetchImpl = fetch } =
       }
     },
 
+    /**
+     * Rate a settled purchase — the post-payment receipt path for x402 buyers.
+     * The payment tx already proves the purchase; this asks /tally/prepare for
+     * the exact feedback message, signs it with the payer key, and POSTs the
+     * tally. signer: anything with signMessage ({ message }) — the payer's key.
+     * Retries while the payment's confirmations are still accruing.
+     */
+    async ratePurchase(txHash, rating, signer, { maxWaitMs = 120_000 } = {}) {
+      const deadline = Date.now() + maxWaitMs;
+      for (;;) {
+        const prep = await call(`/tally/prepare?txHash=${txHash}&rating=${rating}`);
+        if (!prep.ready) {
+          if (prep.reason === "NOT_CONFIRMED" && Date.now() < deadline) { await sleep(5000); continue; }
+          throw Object.assign(new Error(`not rateable: ${prep.reason}`), { body: prep });
+        }
+        const signature = await signer.signMessage({ message: prep.message });
+        return call(prep.post.url, {
+          method: "POST", headers: { "content-type": "application/json" },
+          body: JSON.stringify({ ...prep.post.body, signature }),
+        });
+      }
+    },
+
     health: () => call("/health"),
 
     /** The x402 offer for a paid audit — spec-shaped requirements, no charge

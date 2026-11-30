@@ -155,6 +155,66 @@ export async function verifyPayment(client, { txHash, agent, usdg, facilitators,
 }
 
 /**
+ * GET /tally/prepare — turn a settled payment into a ready-to-sign rating.
+ * The buyer's tx already carries everything the receipt needs; this derives
+ * payer/agent/amount on-chain and hands back the exact message + POST body.
+ * ?agent= disambiguates a multi-transfer tx; ?rating=1-5 returns the final
+ * message to sign, without it a template comes back.
+ */
+export async function prepareTally(ctx, { txHash, agent, rating }) {
+  if (!isHash(txHash ?? "")) throw new GateError("BAD_TXHASH", "Send ?txHash=0x… — a 32-byte hash.", 400);
+  if (agent !== null && agent !== undefined && !isAddress(agent)) throw new GateError("BAD_AGENT", "Send ?agent=0x… — a 20-byte hex address.", 400);
+  const r = rating === null || rating === undefined || rating === "" ? null : Number(rating);
+  if (r !== null && (!Number.isInteger(r) || r < 1 || r > 5)) throw new GateError("BAD_RATING", "Rating must be a whole number 1 to 5.", 400);
+
+  let receipt;
+  try { receipt = await ctx.publicClient.getTransactionReceipt({ hash: txHash }); }
+  catch { throw new GateError("TX_NOT_FOUND", "Transaction not found or not mined yet.", 404); }
+  if (receipt.status !== "success") throw new GateError("TX_FAILED", "The transaction reverted.", 422);
+  const tx = await ctx.publicClient.getTransaction({ hash: txHash });
+  if (!ctx.facilitators.has(tx.from.toLowerCase())) throw new GateError("NOT_FACILITATOR", "The payment was not settled by an approved facilitator.", 422);
+
+  const transfers = parseEventLogs({ abi: transferAbi, logs: receipt.logs, eventName: "Transfer" })
+    .filter((l) => l.address.toLowerCase() === ctx.usdg.toLowerCase());
+  const resolved = agent ? getAddress(agent) : null;
+  if (!resolved) {
+    const candidates = [...new Set(transfers.map((l) => l.args.to.toLowerCase()))];
+    if (candidates.length === 0) throw new GateError("NO_MATCHING_TRANSFER", "This transaction has no USDG transfer.", 422);
+    if (candidates.length > 1) throw new GateError("AMBIGUOUS_TRANSFER", `More than one USDG recipient — pass ?agent= to pick one: ${candidates.join(", ")}.`, 422);
+  }
+  const resolvedAgent = resolved ?? getAddress(transfers[0].args.to);
+  const matches = transfers.filter((l) => l.args.to.toLowerCase() === resolvedAgent.toLowerCase());
+  if (matches.length === 0) throw new GateError("NO_MATCHING_TRANSFER", "This transaction has no USDG transfer to that agent.", 422);
+  if (matches.length > 1) throw new GateError("AMBIGUOUS_TRANSFER", "This transaction has more than one USDG transfer to that agent.", 422);
+  const { from: payer, value: amount } = matches[0].args;
+  if (amount === 0n) throw new GateError("ZERO_AMOUNT", "The transfer amount is zero.", 422);
+  if (payer.toLowerCase() === resolvedAgent.toLowerCase()) throw new GateError("SELF_PAYMENT", "An agent cannot pay itself.", 422);
+
+  const used = await ctx.publicClient.readContract({ address: ctx.tgentic, abi: tgenticAbi, functionName: "used", args: [txHash] });
+  const privUsed = !used && ctx.privateReceipts
+    ? await ctx.publicClient.readContract({ address: ctx.privateReceipts, abi: privateReceiptsAbi, functionName: "usedPaymentRef", args: [keccak256(txHash)] })
+    : false;
+  if (used || privUsed) return { ready: false, reason: "ALREADY_TALLIED", txHash };
+
+  const confirmations = (await ctx.publicClient.getBlockNumber({ cacheTime: 0 })) - receipt.blockNumber + 1n;
+  const manifest = ctx.manifests?.byAgent?.get(resolvedAgent.toLowerCase()) ?? null;
+  const boundHash = manifest ? manifestHash(manifest) : null;
+  const confirmed = confirmations >= BigInt(ctx.minConfirmations);
+  const message = r === null
+    ? null
+    : feedbackMessage({ chainId: ctx.chainId, agent: resolvedAgent, txHash, rating: r, manifestHash: boundHash });
+  return {
+    ready: confirmed,
+    ...(confirmed ? {} : { reason: "NOT_CONFIRMED", confirmations: confirmations.toString(), required: ctx.minConfirmations }),
+    chainId: ctx.chainId, agent: resolvedAgent, payer: getAddress(payer), amount: amount.toString(), txHash,
+    ...(manifest ? { manifest } : {}),
+    ...(message
+      ? { message, post: { url: "/tally", body: { agent: resolvedAgent, txHash, rating: r, signature: "<payer signature over message>", ...(manifest ? { manifest } : {}) } } }
+      : { messageTemplate: feedbackMessage({ chainId: ctx.chainId, agent: resolvedAgent, txHash, rating: "<1-5>", manifestHash: boundHash }), hint: "Fill <1-5> with the rating, sign the final string with the payer key, POST to /tally." }),
+  };
+}
+
+/**
  * POST /tally. ctx: { publicClient, walletClient, chainId, tgentic, usdg, facilitators:Set<lowercase>, minConfirmations, inflight:Set }
  * body: { agent, txHash, rating (1-5), signature }
  */

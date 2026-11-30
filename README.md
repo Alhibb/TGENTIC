@@ -91,7 +91,7 @@ Run the gate:
 ```bash
 cd gate
 cp .env.example .env    # fill in GATE_PRIVATE_KEY, TGENTIC_ADDRESS, FACILITATORS
-npm start               # :8788 — GET /health, GET /risk?agent=0x…, GET /agents (filter: minScore/minReceipts/flagged/sort/limit), GET /agents/<addr>, GET /payers/<addr> (payer-side ledger; ?viewer=&grant= for delegated reads), GET /manifests, GET /manifest/<addr>, GET /events (SSE, live Tallied), GET /audit/report?agent=0x…&buyer=0x… (x402-paid, reputation-priced, AUDITOR_KEY), GET /audit/quote?buyer=0x…, POST /tally, POST /mcp (MCP), serves web/dist
+npm start               # :8788 — GET /health, GET /risk?agent=0x…, GET /agents (filter: minScore/minReceipts/flagged/sort/limit), GET /agents/<addr>, GET /payers/<addr> (payer-side ledger; ?viewer=&grant= for delegated reads), GET /manifests, GET /manifest/<addr>, GET /events (SSE, live Tallied), GET /audit/report?agent=0x…&buyer=0x… (x402-paid, reputation-priced, AUDITOR_KEY), GET /audit/quote?buyer=0x…, GET /tally/prepare?txHash=0x…&rating=1-5 (post-purchase rating), POST /tally, POST /mcp (MCP), serves web/dist
 ```
 
 Read an agent's reputation from your own code (the SDK — mainnet by default):

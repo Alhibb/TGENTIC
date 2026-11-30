@@ -55,6 +55,40 @@ describe("gate", function () {
     expect(await code(core.handleTally(ctx, body))).to.equal("ALREADY_TALLIED");
   });
 
+  it("prepareTally hands back the signable message; signing it completes the tally", async () => {
+    const txHash = await pay();
+    const prep = await core.prepareTally(ctx, { txHash, rating: 5 });
+    expect(prep.ready).to.equal(true);
+    expect(prep.agent).to.equal(agent.address);
+    expect(prep.payer).to.equal(payer.address);
+    expect(prep.amount).to.equal(AMOUNT.toString());
+    const signature = await payerW.signMessage({ message: prep.message });
+    const res = await core.handleTally(ctx, { ...prep.post.body, signature });
+    expect(res.payer).to.equal(payer.address);
+    const again = await core.prepareTally(ctx, { txHash, rating: 5 });
+    expect(again.ready).to.equal(false);
+    expect(again.reason).to.equal("ALREADY_TALLIED");
+  });
+
+  it("prepareTally returns a template without a rating and rejects unrated paths", async () => {
+    const txHash = await pay();
+    const prep = await core.prepareTally(ctx, { txHash });
+    expect(prep.message).to.equal(undefined);
+    expect(prep.messageTemplate).to.include("rating: <1-5>");
+    expect(await code(core.prepareTally(ctx, { txHash: "0x00" }))).to.equal("BAD_TXHASH");
+    expect(await code(core.prepareTally(ctx, { txHash: `0x${"f".repeat(64)}` }))).to.equal("TX_NOT_FOUND");
+    const direct = await pay({ by: payer });
+    expect(await code(core.prepareTally(ctx, { txHash: direct, rating: 5 }))).to.equal("NOT_FACILITATOR");
+    const wrong = await pay();
+    expect(await code(core.prepareTally(ctx, { txHash: wrong, agent: other.address, rating: 5 }))).to.equal("NO_MATCHING_TRANSFER");
+    expect(await code(core.prepareTally(ctx, { txHash, rating: 9 }))).to.equal("BAD_RATING");
+  });
+
+  it("prepareTally blocks an agent paying itself", async () => {
+    const txHash = await pay({ to: payer.address, from: payer.address });
+    expect(await code(core.prepareTally(ctx, { txHash, rating: 5 }))).to.equal("SELF_PAYMENT");
+  });
+
   it("rejects an agent that did not receive the transfer", async () => {
     const txHash = await pay();
     expect(await code(core.handleTally(ctx, { agent: other.address, txHash, rating: 5, signature: await sign(payerW, txHash, 5, other.address) }))).to.equal("NO_MATCHING_TRANSFER");
@@ -213,6 +247,36 @@ describe("gate", function () {
       const r2 = await post(JSON.stringify({ agent: agent.address, txHash, rating: 2, signature: await sign(payerW, txHash, 2) }));
       expect(r2.status).to.equal(200);
       expect((await r2.json()).amount).to.equal(AMOUNT.toString());
+    } finally {
+      server.close();
+    }
+  });
+
+  it("HTTP: GET /tally/prepare derives the rating payload from a settled payment", async () => {
+    const server = srv.createServer(ctx).listen(0);
+    await new Promise((r) => server.once("listening", r));
+    const base = `http://127.0.0.1:${server.address().port}`;
+    try {
+      const txHash = await pay();
+      const r1 = await fetch(`${base}/tally/prepare?txHash=${txHash}&rating=4`);
+      expect(r1.status).to.equal(200);
+      const prep = await r1.json();
+      expect(prep.agent).to.equal(agent.address);
+      expect(prep.payer).to.equal(payer.address);
+      // the whole x402 → receipt loop over HTTP: sign the prepared message, post it
+      const signature = await payerW.signMessage({ message: prep.message });
+      const r2 = await fetch(`${base}${prep.post.url}`, {
+        method: "POST", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ ...prep.post.body, signature }),
+      });
+      expect(r2.status).to.equal(200);
+      expect((await fetch(`${base}/tally/prepare?txHash=${txHash}&rating=4`)).status).to.equal(200);
+      const done = await (await fetch(`${base}/tally/prepare?txHash=${txHash}&rating=4`)).json();
+      expect(done.ready).to.equal(false);
+      expect(done.reason).to.equal("ALREADY_TALLIED");
+      expect((await fetch(`${base}/tally/prepare?txHash=0x00`)).status).to.equal(400);
+      const missing = await fetch(`${base}/tally/prepare?txHash=0x${"f".repeat(64)}`);
+      expect(missing.status).to.equal(404);
     } finally {
       server.close();
     }

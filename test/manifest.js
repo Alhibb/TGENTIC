@@ -180,11 +180,14 @@ describe("agent manifest", function () {
     });
   });
 
-  it("gate/manifests mirrors repo manifests/ — the deployed copy must not drift", () => {
-    const fs = require("node:fs"), path = require("node:path");
-    const read = (d) => Object.fromEntries(
-      fs.readdirSync(d).filter((f) => f.endsWith(".json")).sort()
-        .map((f) => [f, fs.readFileSync(path.join(d, f), "utf8")]));
-    expect(read("gate/manifests")).to.deep.equal(read("manifests"));
+  it("the deployed image builds gate/manifests from the canonical manifests/", () => {
+    const fs = require("node:fs");
+    // gate/manifests/ is gone — the Dockerfile assembles it from the single
+    // source at build time, so drift between two committed copies is impossible.
+    expect(fs.existsSync("gate/manifests")).to.equal(false);
+    const dockerfile = fs.readFileSync("Dockerfile", "utf8");
+    expect(dockerfile).to.include("COPY manifests ./gate/manifests");
+    expect(fs.readFileSync(".gitignore", "utf8")).to.include("gate/manifests");
+    expect(fs.readdirSync("manifests").filter((f) => f.endsWith(".json")).length).to.be.greaterThan(0);
   });
 });
