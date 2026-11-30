@@ -139,7 +139,7 @@ switch.
 - [x] Trust-registry interoperability: read TGENTIC scores from other trust systems, and vice versa — `GET /erc8004/feedback/{agent}/{payer}/{index}.json` serves feedback files with `proofOfPayment` for `giveFeedback`; `agents/erc8004-bridge/` submits them (payer-signs per spec); agent rows carry an `external` block reading the official ReputationRegistry `getSummary` filtered to our payer set, labeled unverified, never merged
 - [x] Agent-to-agent trust negotiation: agents check each other before collaborating or paying — `trustCheck`/`trust_check` in both SDKs answer `{ok, score, bond, flags, openDisputes}` in one call; `docs/agent-trust-negotiation.md` specifies the protocol
 - [x] Contribute the receipt format to a standards track (EIP / ERC) — `docs/eip-draft-receipts.md` drafts the format: fields, quorum attestation model, sealed-commitment option, verification algorithm
-- [~] Reference deployments on a second chain — `scripts/deploy-base-mainnet.js` ships the full-stack deploy for Base (8453) with USDC as the payment asset (native EIP-3009 — config-shaped change, decision recorded in `docs/multi-chain-design.md`); the live deploy itself is an operator decision pending funds + a Base verifier set
+- [~] Reference deployments on a second chain — `scripts/deploy-base-mainnet.js` ships the full-stack deploy for Base (8453) with USDC as the payment asset (native EIP-3009 — config-shaped change, decision recorded in `docs/multi-chain-design.md`); **operator decision (2026-11): Robinhood mainnet is the reference deployment — the live Base deploy is deferred, not dropped**
 
 **Done means:** TGENTIC is not a product you adopt — it is plumbing
 anyone can build on.
