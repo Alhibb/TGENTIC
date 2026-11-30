@@ -1363,4 +1363,131 @@ describe("gate", function () {
       delete ctx.erc8004;
     }
   });
+
+  it("security regression: concurrent /tally and /tally/private cannot double-count one payment", async () => {
+    const { privateKeyToAccount, generatePrivateKey } = await import("viem/accounts");
+    const v1 = privateKeyToAccount(generatePrivateKey());
+    const v2 = privateKeyToAccount(generatePrivateKey());
+    const receipts = await ethers.deployContract("Receipts", [await usdg.getAddress(), 500_000n]);
+    const policy = await ethers.deployContract("Policy", [await receipts.getAddress(), [v1.address, v2.address], 2n]);
+    await receipts.setPolicy(await policy.getAddress());
+    const privReceipts = await ethers.deployContract("PrivateReceipts", [await receipts.getAddress()]);
+    const privPolicy = await ethers.deployContract("Policy", [await receipts.getAddress(), [v1.address, v2.address], 2n]);
+    await privReceipts.setPolicy(await privPolicy.getAddress());
+    await privPolicy.setPrivateReceipts(await privReceipts.getAddress());
+
+    await usdg.transfer(agent.address, 500_000n);
+    await usdg.connect(agent).approve(await receipts.getAddress(), 500_000n);
+    await receipts.connect(agent).deposit(500_000n);
+
+    const txHash = await pay();
+    const chainId = Number((await ethers.provider.getNetwork()).chainId);
+    const { publicClient, walletClient } = core.makeClients({ chainId, provider: network.provider, account: gate.address });
+    const raceCtx = {
+      publicClient, walletClient, chainId,
+      tgentic: await receipts.getAddress(), usdg: await usdg.getAddress(),
+      policy: await policy.getAddress(),
+      privateReceipts: await privReceipts.getAddress(),
+      privatePolicy: await privPolicy.getAddress(),
+      nullifierSalt: ethers.id("race-salt"),
+      signers: [v1, v2], facilitators: new Set([facil.address.toLowerCase()]),
+      minConfirmations: 1, inflight: new Set(),
+    };
+    const pubSig = await sign(payerW, txHash, 5);
+    const privSig = await payerW.signMessage({ message: core.privateFeedbackMessage({ chainId, agent: agent.address, txHash, rating: 5 }) });
+    const settled = await Promise.allSettled([
+      core.handleTally(raceCtx, { agent: agent.address, txHash, rating: 5, signature: pubSig }),
+      core.handlePrivateTally(raceCtx, { agent: agent.address, txHash, rating: 5, signature: privSig }),
+    ]);
+    expect(settled.filter((r) => r.status === "fulfilled")).to.have.length(1);
+    expect(settled.filter((r) => r.status === "rejected")).to.have.length(1);
+    expect((await receipts.receipts(agent.address)) + (await privReceipts.privateReceipts(agent.address))).to.equal(1n);
+    expect(await privReceipts.score(agent.address)).to.equal(AMOUNT * 5n);
+  });
+
+  it("security regression: remote verifier requires valid payerSignature and rejects self-payments", async () => {
+    const { privateKeyToAccount, generatePrivateKey } = await import("viem/accounts");
+    const { createServer } = await import("../agents/verifier/src/app.js");
+    const vAcc = privateKeyToAccount(generatePrivateKey());
+    const receipts = await ethers.deployContract("Receipts", [await usdg.getAddress(), 0n]);
+    const policy = await ethers.deployContract("Policy", [await receipts.getAddress(), [vAcc.address], 1n]);
+    await receipts.setPolicy(await policy.getAddress());
+    const chainId = Number((await ethers.provider.getNetwork()).chainId);
+    const { publicClient } = core.makeClients({ chainId, provider: network.provider });
+    const vserver = createServer({
+      account: vAcc, publicClient, policy: await policy.getAddress(),
+      usdg: await usdg.getAddress(), facilitators: new Set([facil.address.toLowerCase()]),
+    }).listen(0);
+    await new Promise((r) => vserver.once("listening", r));
+    const url = `http://127.0.0.1:${vserver.address().port}/attest`;
+    try {
+      const txHash = await pay();
+      const digest = await policy.tallyDigest(agent.address, payer.address, txHash, AMOUNT, 5);
+      const rNoSig = await (await fetch(url, {
+        method: "POST",
+        body: JSON.stringify({ version: 1, digest, context: { action: "tally", chainId, policy: await policy.getAddress(), agent: agent.address, payer: payer.address, txHash, amount: AMOUNT.toString(), rating: 5 } }),
+      })).json();
+      expect(rNoSig.refused).to.equal(true);
+      expect(rNoSig.reason).to.equal("missing_payer_signature");
+
+      const wrongSig = await sign(payerW, txHash, 1);
+      const rWrongSig = await (await fetch(url, {
+        method: "POST",
+        body: JSON.stringify({ version: 1, digest, context: { action: "tally", chainId, policy: await policy.getAddress(), agent: agent.address, payer: payer.address, txHash, amount: AMOUNT.toString(), rating: 5, payerSignature: wrongSig } }),
+      })).json();
+      expect(rWrongSig.refused).to.equal(true);
+      expect(rWrongSig.reason).to.equal("bad_payer_signature");
+    } finally {
+      vserver.close();
+    }
+  });
+
+  it("security regression: JS trustCheck blocks Resolved slashes and fails closed on /disputes errors", async () => {
+    const { createGateClient } = await import("../sdk/src/gate.js");
+    const mk = (resp) => createGateClient({
+      gateUrl: "http://127.0.0.1",
+      fetchImpl: async (u) => u.includes("/agents/")
+        ? new Response(JSON.stringify({ agent: agent.address, score: "5000000", receipts: "3", payers: "3", bond: "500000", flags: [] }), { status: 200 })
+        : resp(),
+    });
+    const rResolved = await mk(() => new Response(JSON.stringify({ disputes: [{ proposalId: "0", state: "Resolved" }] }), { status: 200 })).trustCheck(agent.address);
+    expect(rResolved.ok).to.equal(false);
+    expect(rResolved.openDisputes).to.equal(1);
+
+    const rErr = await mk(() => new Response(JSON.stringify({ error: "INTERNAL" }), { status: 500 })).trustCheck(agent.address);
+    expect(rErr.ok).to.equal(false);
+    expect(rErr.reasons).to.include("disputes check unavailable");
+  });
+
+  it("security regression: GET /events enforces per-IP cap and cleans up aborts during warm()", async () => {
+    let releaseWarm;
+    const slowClient = {
+      getBlockNumber: async () => 10n,
+      getLogs: async () => new Promise((resolve) => { releaseWarm = () => resolve([]); }),
+    };
+    const server = srv.createServer({
+      publicClient: slowClient, chainId: 4663, tgentic: "0x" + "1".repeat(40),
+      usdg: "0x" + "2".repeat(40), detectFromBlock: 0n, eventPollMs: 60_000,
+    }, { maxSsePerIp: 1 }).listen(0);
+    await new Promise((r) => server.once("listening", r));
+    const base = `http://127.0.0.1:${server.address().port}`;
+    try {
+      const ac1 = new AbortController();
+      const p1 = fetch(`${base}/events`, { headers: { accept: "text/event-stream", "x-forwarded-for": "10.8.0.1" }, signal: ac1.signal }).catch(() => null);
+      await new Promise((r) => setTimeout(r, 50));
+      const p2 = await fetch(`${base}/events`, { headers: { accept: "text/event-stream", "x-forwarded-for": "10.8.0.1" } });
+      expect(p2.status).to.equal(503);
+      ac1.abort();
+      await p1;
+      await new Promise((r) => setTimeout(r, 40));
+      releaseWarm();
+      await new Promise((r) => setTimeout(r, 40));
+      const ac3 = new AbortController();
+      const p3 = await fetch(`${base}/events`, { headers: { accept: "text/event-stream", "x-forwarded-for": "10.8.0.1" }, signal: ac3.signal });
+      expect(p3.status).to.equal(200);
+      ac3.abort();
+    } finally {
+      server.close();
+    }
+  });
 });

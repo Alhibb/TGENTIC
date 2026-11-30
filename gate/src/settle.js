@@ -82,6 +82,22 @@ export async function verifyAuthorization(ctx, { authorization: auth, signature,
   return { isValid: true, payer: from, to, value };
 }
 
+// Serialize on-chain facilitator broadcasts per settler account and deduplicate
+// concurrent submissions for the same (from, nonce) authorization.
+const settleQueues = new WeakMap();
+const inflightAuths = new WeakMap();
+function authLockSet(ctx) {
+  let s = inflightAuths.get(ctx);
+  if (!s) { s = new Set(); inflightAuths.set(ctx, s); }
+  return s;
+}
+function serializeSettle(settler, fn) {
+  const prev = settleQueues.get(settler) ?? Promise.resolve();
+  const next = prev.catch(() => {}).then(fn);
+  settleQueues.set(settler, next);
+  return next;
+}
+
 /** Broadcast the authorization — any EOA can relay a valid EIP-3009
  *  signature; the settler's address must be in the gate's facilitator set
  *  for the resulting Transfer to tally. A throw means the relay itself
@@ -89,14 +105,16 @@ export async function verifyAuthorization(ctx, { authorization: auth, signature,
  *  caller keeps the hash for the report. */
 export async function broadcastAuthorization(ctx, settler, auth, signature) {
   const { v, r, s } = hexToSignature(signature);
-  const hash = await settler.writeContract({
-    address: ctx.usdg, abi: usdgAbi, functionName: "transferWithAuthorization",
-    args: [getAddress(auth.from), getAddress(auth.to), BigInt(auth.value), BigInt(auth.validAfter), BigInt(auth.validBefore), auth.nonce, v, r, s],
+  return serializeSettle(settler, async () => {
+    const hash = await settler.writeContract({
+      address: ctx.usdg, abi: usdgAbi, functionName: "transferWithAuthorization",
+      args: [getAddress(auth.from), getAddress(auth.to), BigInt(auth.value), BigInt(auth.validAfter), BigInt(auth.validBefore), auth.nonce, v, r, s],
+    });
+    const receipt = await ctx.publicClient.waitForTransactionReceipt({ hash, timeout: ctx.receiptTimeoutMs ?? 60_000 });
+    const ok = receipt.status === "success" && parseEventLogs({ abi: transferEvent, logs: receipt.logs })
+      .some((l) => l.address.toLowerCase() === ctx.usdg.toLowerCase() && l.args.from.toLowerCase() === auth.from.toLowerCase() && l.args.to.toLowerCase() === auth.to.toLowerCase() && l.args.value === BigInt(auth.value));
+    return { txHash: hash, ok };
   });
-  const receipt = await ctx.publicClient.waitForTransactionReceipt({ hash });
-  const ok = receipt.status === "success" && parseEventLogs({ abi: transferEvent, logs: receipt.logs })
-    .some((l) => l.args.from.toLowerCase() === auth.from.toLowerCase() && l.args.to.toLowerCase() === auth.to.toLowerCase() && l.args.value === BigInt(auth.value));
-  return { txHash: hash, ok };
 }
 
 /**
@@ -118,10 +136,19 @@ export async function handleSettle(ctx, body) {
     from = getAddress(auth.from); to = getAddress(auth.to); value = BigInt(auth.value);
   } catch { throw new GateError("BAD_INPUT", "Malformed authorization.", 400); }
   if (from === to) throw new GateError("SELF_PAYMENT", "A payer cannot settle to themselves.", 422);
-  if (value === 0n) throw new GateError("BAD_INPUT", "The amount is zero.", 400);
-  const v = await verifyAuthorization(ctx, { authorization: auth, signature });
-  if (!v.isValid) throw new GateError("BAD_PAYMENT", `Authorization rejected: ${v.invalidReason}.`, 422);
-  const { txHash, ok } = await broadcastAuthorization(ctx, settler, auth, signature);
-  if (!ok) throw new GateError("SETTLE_FAILED", "The settlement transaction reverted.", 502);
-  return { txHash, payer: v.payer, to, amount: value.toString() };
+  if (value <= 0n) throw new GateError("BAD_INPUT", "The amount must be positive.", 400);
+  if (!isHex(auth.nonce) || auth.nonce.length !== 66) throw new GateError("BAD_INPUT", "Malformed authorization.", 400);
+  const lockKey = `${from.toLowerCase()}:${auth.nonce.toLowerCase()}`;
+  const locks = authLockSet(ctx);
+  if (locks.has(lockKey)) throw new GateError("IN_PROGRESS", "This payment authorization is already being settled.", 409);
+  locks.add(lockKey);
+  try {
+    const v = await verifyAuthorization(ctx, { authorization: auth, signature });
+    if (!v.isValid) throw new GateError("BAD_PAYMENT", `Authorization rejected: ${v.invalidReason}.`, 422);
+    const { txHash, ok } = await broadcastAuthorization(ctx, settler, auth, signature);
+    if (!ok) throw new GateError("SETTLE_FAILED", "The settlement transaction reverted.", 502);
+    return { txHash, payer: v.payer, to, amount: value.toString() };
+  } finally {
+    locks.delete(lockKey);
+  }
 }

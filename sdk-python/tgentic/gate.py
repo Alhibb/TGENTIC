@@ -142,13 +142,15 @@ def trust_check(gate_url, agent, *, min_score=1, min_receipts=1,
     """
     agent = _checksum(agent)
     row = _get(gate_url, f"/agents/{agent}")
+    disputes_failed = False
     try:
         docket = _get(gate_url, f"/disputes?agent={agent}")
     except RuntimeError:
+        disputes_failed = True
         docket = {"disputes": []}
     flags = row.get("flags") or []
     open_d = [d for d in docket.get("disputes", [])
-              if d.get("state") in ("Pending", "Disputed")]
+              if d.get("state") in ("Pending", "Disputed", "Resolved")]
     reasons = []
     if int(row.get("score") or 0) < int(min_score):
         reasons.append(f"score {row.get('score') or 0} < {min_score}")
@@ -159,6 +161,8 @@ def trust_check(gate_url, agent, *, min_score=1, min_receipts=1,
     disallowed = [f for f in flags if f not in allow_flags]
     if disallowed:
         reasons.append("flags: " + ", ".join(disallowed))
+    if disputes_failed and not allow_open_disputes:
+        reasons.append("disputes check unavailable")
     if open_d and not allow_open_disputes:
         reasons.append(f"{len(open_d)} open dispute(s)")
     return {

@@ -6,14 +6,22 @@
 //
 // Zero web-framework deps — plain node:http, like the gate server.
 import http from "node:http";
-import { encodeAbiParameters, keccak256, parseAbi, parseEventLogs } from "viem";
+import { encodeAbiParameters, getAddress, isHex, keccak256, parseAbi, parseEventLogs } from "viem";
 
 const DOMAIN = keccak256(Buffer.from("TGENTIC-Policy-v2"));
 const transferAbi = parseAbi(["event Transfer(address indexed from, address indexed to, uint256 value)"]);
 const receiptsAbi = parseAbi(["function used(bytes32) view returns (bool)"]);
-const policyAbi = parseAbi(["function receipts() view returns (address)"]);
+const privateReceiptsAbi = parseAbi(["function usedPaymentRef(bytes32) view returns (bool)"]);
+const policyAbi = parseAbi([
+  "function receipts() view returns (address)",
+  "function privateReceipts() view returns (address)",
+]);
 
 const MAX_BODY = 16_384;
+
+const feedbackMessage = ({ chainId, agent, txHash, rating, manifestHash }) =>
+  `TGENTIC feedback\nchain: ${chainId}\nagent: ${getAddress(agent.toLowerCase())}\ntx: ${txHash.toLowerCase()}\nrating: ${rating}` +
+  (manifestHash ? `\nmanifest: ${manifestHash.toLowerCase()}` : "");
 
 const tallyDigest = ({ chainId, policy, agent, payer, txHash, amount, rating }) =>
   keccak256(encodeAbiParameters(
@@ -28,19 +36,34 @@ const refused = (reason) => ({ refused: true, reason });
 
 /**
  * Independent verification for a `tally` context — the attester re-reads the
- * payment on its own RPC instead of trusting the requester's claims.
+ * payment on its own RPC instead of trusting the requester's claims, and
+ * verifies the payer's EIP-191 rating signature before co-signing.
  * @returns {Promise<string|null>} refusal reason, or null when it checks out.
  */
-async function checkTally({ publicClient, policy, usdg, facilitators }, ctx) {
-  const { agent, payer, txHash, amount, rating } = ctx ?? {};
+async function checkTally({ publicClient, policy, usdg, facilitators, minConfirmations = 1 }, ctx) {
+  const { chainId, agent, payer, txHash, amount, rating, payerSignature, manifestHash } = ctx ?? {};
   if (!/^0x[0-9a-fA-F]{40}$/.test(agent ?? "") || !/^0x[0-9a-fA-F]{40}$/.test(payer ?? "") || !/^0x[0-9a-f]{64}$/.test(txHash ?? ""))
     return "malformed_context";
   if (BigInt(amount ?? 0) <= 0n || !Number.isInteger(rating) || rating < 1 || rating > 5) return "malformed_context";
+  if (payer.toLowerCase() === agent.toLowerCase()) return "self_payment";
+  if (!isHex(payerSignature)) return "missing_payer_signature";
+
+  const localChainId = await publicClient.getChainId().catch(() => null);
+  if (localChainId !== null && Number(chainId) !== Number(localChainId)) return "chain_mismatch";
+
+  const sigOk = await publicClient.verifyMessage({
+    address: getAddress(payer.toLowerCase()),
+    message: feedbackMessage({ chainId, agent, txHash, rating, manifestHash }),
+    signature: payerSignature,
+  }).catch(() => false);
+  if (!sigOk) return "bad_payer_signature";
 
   let receipt;
   try { receipt = await publicClient.getTransactionReceipt({ hash: txHash }); }
   catch { return "payment_not_found"; }
   if (receipt.status !== "success") return "payment_failed";
+  const confirmations = (await publicClient.getBlockNumber({ cacheTime: 0 })) - receipt.blockNumber + 1n;
+  if (confirmations < BigInt(minConfirmations)) return "not_confirmed";
   if (facilitators?.size && !facilitators.has(receipt.from.toLowerCase())) return "not_facilitator";
 
   const match = parseEventLogs({ abi: transferAbi, logs: receipt.logs, eventName: "Transfer" })
@@ -56,15 +79,20 @@ async function checkTally({ publicClient, policy, usdg, facilitators }, ctx) {
     const used = await publicClient.readContract({ address: receipts, abi: receiptsAbi, functionName: "used", args: [txHash] }).catch(() => false);
     if (used) return "already_tallied";
   }
+  const privReceipts = await publicClient.readContract({ address: policy, abi: policyAbi, functionName: "privateReceipts" }).catch(() => null);
+  if (privReceipts && privReceipts !== "0x0000000000000000000000000000000000000000") {
+    const privUsed = await publicClient.readContract({ address: privReceipts, abi: privateReceiptsAbi, functionName: "usedPaymentRef", args: [keccak256(txHash)] }).catch(() => false);
+    if (privUsed) return "already_tallied";
+  }
   return null;
 }
 
 /**
- * createApp({ account, publicClient, policy, usdg, facilitators })
+ * createApp({ account, publicClient, policy, usdg, facilitators, minConfirmations })
  * account: a viem LocalAccount holding THIS verifier's key — its identity.
  * Returns an http request handler for POST /attest + GET /health.
  */
-export function createHandler({ account, publicClient, policy, usdg, facilitators = new Set() }) {
+export function createHandler({ account, publicClient, policy, usdg, facilitators = new Set(), minConfirmations = 1 }) {
   const send = (res, status, body) => {
     const s = JSON.stringify(body);
     res.writeHead(status, { "content-type": "application/json", "x-content-type-options": "nosniff" }).end(s);
@@ -95,7 +123,7 @@ export function createHandler({ account, publicClient, policy, usdg, facilitator
         txHash: context.txHash, amount: context.amount, rating: context.rating,
       });
       if (recomputed !== digest) return send(res, 200, refused("digest_mismatch"));
-      const reason = await checkTally({ publicClient, policy, usdg, facilitators }, context);
+      const reason = await checkTally({ publicClient, policy, usdg, facilitators, minConfirmations }, context);
       if (reason) return send(res, 200, refused(reason));
     } else {
       return send(res, 200, refused("unsupported_action"));

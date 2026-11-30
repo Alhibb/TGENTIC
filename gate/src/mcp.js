@@ -131,13 +131,19 @@ const talliedAbi = parseAbi([
 async function readResource(ctx, uri) {
   if (uri !== RESOURCES[0].uri) throw new Error(`unknown resource ${uri}`);
   const logs = await ctx.publicClient.getLogs({ address: ctx.tgentic, events: talliedAbi, fromBlock: ctx.detectFromBlock ?? DEFAULT_FROM_BLOCK, blockRange: LOG_BLOCK_RANGE });
-  const agents = [...new Set(logs.map((l) => l.args.agent))].slice(0, 50);
-  const rows = await Promise.all(agents.map(async (agent) => ({
+  const agents = [...new Set(logs.map((l) => l.args.agent))];
+  // Rank all discovered agents by score BEFORE slicing top 50 (prevents Sybil displacement).
+  const scored = await Promise.all(agents.map(async (agent) => ({
     agent,
-    score: (await ctx.publicClient.readContract({ address: ctx.tgentic, abi: receiptsAbi, functionName: "score", args: [agent] })).toString(),
+    score: await ctx.publicClient.readContract({ address: ctx.tgentic, abi: receiptsAbi, functionName: "score", args: [agent] }),
+  })));
+  scored.sort((a, b) => (b.score > a.score ? 1 : b.score < a.score ? -1 : 0));
+  const top = scored.slice(0, 50);
+  const rows = await Promise.all(top.map(async ({ agent, score }) => ({
+    agent,
+    score: score.toString(),
     receipts: (await ctx.publicClient.readContract({ address: ctx.tgentic, abi: receiptsAbi, functionName: "receipts", args: [agent] })).toString(),
   })));
-  rows.sort((a, b) => (BigInt(b.score) > BigInt(a.score) ? 1 : -1));
   return { contents: [{ uri, mimeType: "application/json", text: JSON.stringify({ agents: rows, source: ctx.tgentic }) }] };
 }
 

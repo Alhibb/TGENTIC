@@ -33,8 +33,11 @@ export function createBridge({ publicClient, registry, agentIds, gateBase, state
     const feedbackURI = `${gateBase}/erc8004/feedback/${agent}/${payer}/${index}.json`;
     // Hash the file the URI will serve — giveFeedback binds it permanently.
     let feedbackHash = "0x0000000000000000000000000000000000000000000000000000000000000000";
-    try { feedbackHash = keccak256(toBytes(await (await fetch(feedbackURI)).text())); }
-    catch (e) { return { skipped: "feedback-file-unreachable", agent, payer, index, error: String(e?.message ?? e) }; }
+    try {
+      const res = await fetch(feedbackURI);
+      if (!res.ok) return { skipped: "feedback-file-http-error", status: res.status, agent, payer, index };
+      feedbackHash = keccak256(toBytes(await res.text()));
+    } catch (e) { return { skipped: "feedback-file-unreachable", agent, payer, index, error: String(e?.message ?? e) }; }
     const data = encodeFunctionData({
       abi: reputationAbi, functionName: "giveFeedback",
       args: [BigInt(agentId), BigInt(l.args.rating) * 20n, 0, "starred", "x402-verified", gateBase, feedbackURI, feedbackHash],

@@ -178,6 +178,27 @@ describe("agent manifest", function () {
       expect(mf.manifestHash(a)).to.not.equal(mf.manifestHash(b));
       expect(mf.manifestHash(a)).to.equal(mf.manifestHash({ ...a, signature: "0x00" })); // sig-independent
     });
+
+    it("loadManifestStore preserves delegated-key rotation while rejecting unanchored forgeries", async () => {
+      const fs = require("node:fs");
+      const os = require("node:os");
+      const path = require("node:path");
+      const [, delegate, attacker] = await ethers.getSigners();
+      const v1 = await mf.signManifest(walletOf(wallet.address), versioned(wallet.address, 1, [wallet.address, delegate.address]));
+      const v2 = await mf.signManifest(walletOf(delegate.address), versioned(wallet.address, 2, [delegate.address]));
+      const forged = await mf.signManifest(walletOf(attacker.address), versioned("0x9999999999999999999999999999999999999999", 1, [attacker.address]));
+      const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "tgentic-mf-store-"));
+      try {
+        fs.writeFileSync(path.join(tmp, "01-v1.json"), JSON.stringify(v1));
+        fs.writeFileSync(path.join(tmp, "02-v2.json"), JSON.stringify(v2));
+        fs.writeFileSync(path.join(tmp, "03-forged.json"), JSON.stringify(forged));
+        const store = await mf.loadManifestStore(tmp);
+        expect(store.byAgent.get(wallet.address.toLowerCase()).version).to.equal(2);
+        expect(store.byAgent.has("0x9999999999999999999999999999999999999999")).to.equal(false);
+      } finally {
+        fs.rmSync(tmp, { recursive: true, force: true });
+      }
+    });
   });
 
   it("the deployed image builds gate/manifests from the canonical manifests/", () => {

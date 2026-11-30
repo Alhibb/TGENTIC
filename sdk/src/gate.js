@@ -87,15 +87,21 @@ export function createGateClient({ gateUrl = DEFAULT_GATE, fetchImpl = fetch } =
      */
     async trustCheck(a, { minScore = 1n, minReceipts = 1n, requireBond = true, allowFlags = [], allowOpenDisputes = false } = {}) {
       a = addr(a);
-      const [row, docket] = await Promise.all([api.agent(a), api.disputes({ agent: a }).catch(() => ({ disputes: [] }))]);
+      let disputesFailed = false;
+      const [row, docket] = await Promise.all([
+        api.agent(a),
+        api.disputes({ agent: a }).catch(() => { disputesFailed = true; return { disputes: [] }; }),
+      ]);
       const flags = row.flags ?? [];
-      const open = (docket.disputes ?? []).filter((d) => d.state === "Pending" || d.state === "Disputed");
+      // Pending = inside window, Disputed = accused filed defense, Resolved = quorum upheld slash (awaiting finalizeSlash).
+      const open = (docket.disputes ?? []).filter((d) => d.state === "Pending" || d.state === "Disputed" || d.state === "Resolved");
       const reasons = [];
       if (BigInt(row.score ?? 0) < BigInt(minScore)) reasons.push(`score ${row.score ?? 0} < ${minScore}`);
       if (BigInt(row.receipts ?? 0) < BigInt(minReceipts)) reasons.push(`receipts ${row.receipts ?? 0} < ${minReceipts}`);
       if (requireBond && !(BigInt(row.bond ?? 0) > 0n)) reasons.push("no bond on deposit");
       const disallowed = flags.filter((f) => !allowFlags.includes(f));
       if (disallowed.length) reasons.push(`flags: ${disallowed.join(", ")}`);
+      if (disputesFailed && !allowOpenDisputes) reasons.push("disputes check unavailable");
       if (open.length && !allowOpenDisputes) reasons.push(`${open.length} open dispute(s)`);
       return {
         ok: reasons.length === 0, agent: a,

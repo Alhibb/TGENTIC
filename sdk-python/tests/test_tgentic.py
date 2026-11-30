@@ -369,6 +369,26 @@ class TrustCheck(unittest.TestCase):
         self.assertEqual(v["openDisputes"], 1)  # Executed is closed — doesn't count
         self.assertTrue(g.trust_check("http://x", self.AGENT, allow_open_disputes=True)["ok"])
 
+    def test_resolved_upheld_slash_blocks_trust_check(self):
+        g = self._stub(disputes=[{"state": "Resolved"}])
+        v = g.trust_check("http://x", self.AGENT)
+        self.assertFalse(v["ok"])
+        self.assertEqual(v["openDisputes"], 1)
+
+    def test_disputes_error_fails_closed(self):
+        import tgentic.gate as g
+        def fake(base, path):
+            if path.startswith("/agents/"):
+                return {"score": "500", "receipts": "3", "payers": "2", "bond": "100", "flags": []}
+            raise RuntimeError("gate 500: INTERNAL")
+        orig = g._get
+        g._get = fake
+        self.addCleanup(setattr, g, "_get", orig)
+        v = g.trust_check("http://x", self.AGENT)
+        self.assertFalse(v["ok"])
+        self.assertIn("disputes check unavailable", v["reasons"])
+        self.assertTrue(g.trust_check("http://x", self.AGENT, allow_open_disputes=True)["ok"])
+
     def test_min_bars(self):
         g = self._stub(row={"score": "5", "receipts": "1", "payers": "1", "bond": "100", "flags": []})
         self.assertFalse(g.trust_check("http://x", self.AGENT, min_score=10)["ok"])

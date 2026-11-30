@@ -238,4 +238,29 @@ describe("mcp", function () {
       server.close();
     }
   });
+
+  it("resources/read leaderboard ranks all discovered agents before slicing top 50", async () => {
+    const logs = [];
+    const scores = new Map();
+    for (let i = 1; i <= 55; i++) {
+      const addr = "0x" + i.toString(16).padStart(40, "0");
+      logs.push({ args: { agent: addr } });
+      scores.set(addr, i === 55 ? 999_999_999n : 1n);
+    }
+    const stubCtx = {
+      tgentic: "0x" + "1".repeat(40),
+      detectFromBlock: 0n,
+      publicClient: {
+        getLogs: async () => logs,
+        readContract: async ({ functionName, args }) => (functionName === "score" ? scores.get(args[0]) : 1n),
+      },
+    };
+    const out = await mcp.handleMcp(stubCtx, {
+      jsonrpc: "2.0", id: 9, method: "resources/read",
+      params: { uri: "resource://tgentic/leaderboard/latest" },
+    });
+    const parsed = JSON.parse(out.body.result.contents[0].text);
+    expect(parsed.agents).to.have.length(50);
+    expect(parsed.agents[0].agent).to.equal("0x" + (55).toString(16).padStart(40, "0"));
+  });
 });

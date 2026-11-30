@@ -267,9 +267,15 @@ export async function handleTally(ctx, body) {
     let pairs;
     if (ctx.policy) {
       const digest = await ctx.publicClient.readContract({ address: ctx.policy, abi: policyAbi, functionName: "tallyDigest", args: [getAddress(agent), payer, txHash, amount, rating] });
-      pairs = await collectSignatures(ctx, digest, { action: "tally", chainId: ctx.chainId, policy: ctx.policy, agent: getAddress(agent), payer, txHash, amount: amount.toString(), rating });
+      pairs = await collectSignatures(ctx, digest, { action: "tally", chainId: ctx.chainId, policy: ctx.policy, agent: getAddress(agent), payer, txHash, amount: amount.toString(), rating, payerSignature: signature, ...(boundHash ? { manifestHash: boundHash } : {}) });
     }
     const hash = await serializeWrite(ctx, async () => {
+      const usedNow = await ctx.publicClient.readContract({ address: ctx.tgentic, abi: tgenticAbi, functionName: "used", args: [txHash] });
+      if (usedNow) throw new GateError("ALREADY_TALLIED", "This transaction has already been counted.", 409);
+      if (ctx.privateReceipts) {
+        const privUsedNow = await ctx.publicClient.readContract({ address: ctx.privateReceipts, abi: privateReceiptsAbi, functionName: "usedPaymentRef", args: [keccak256(txHash)] });
+        if (privUsedNow) throw new GateError("ALREADY_TALLIED", "This transaction has already been counted.", 409);
+      }
       const tx = ctx.policy
         ? await ctx.walletClient.writeContract({
             address: ctx.policy, abi: policyAbi, functionName: "submitTally",
@@ -304,7 +310,9 @@ export async function handlePrivateTally(ctx, body) {
   if (!isAddress(agent) || !isHash(txHash) || !Number.isInteger(rating) || rating < 1 || rating > 5 || !isHex(signature)) {
     throw new GateError("BAD_INPUT", "Send agent (address), txHash (32-byte hex), rating (whole number 1 to 5) and signature (hex).", 400);
   }
-  const key = `priv:${txHash.toLowerCase()}`;
+  // Share the exact same inflight key as handleTally so concurrent /tally and
+  // /tally/private submissions for the same txHash cannot race across layers.
+  const key = txHash.toLowerCase();
   if (ctx.inflight.has(key)) throw new GateError("IN_PROGRESS", "This transaction is already being processed.", 409);
   ctx.inflight.add(key);
   try {
@@ -332,6 +340,10 @@ export async function handlePrivateTally(ctx, body) {
     const pairs = await collectSignatures(ctx, digest, { action: "privateTally", chainId: ctx.chainId, policy: ctx.privatePolicy, agent: getAddress(agent), commitment, nullifier, paymentRef, amount: amount.toString(), rating });
 
     const hash = await serializeWrite(ctx, async () => {
+      const usedNow = await ctx.publicClient.readContract({ address: ctx.tgentic, abi: tgenticAbi, functionName: "used", args: [txHash] });
+      if (usedNow) throw new GateError("ALREADY_TALLIED", "This transaction has already been counted.", 409);
+      const privUsedNow = await ctx.publicClient.readContract({ address: ctx.privateReceipts, abi: privateReceiptsAbi, functionName: "usedPaymentRef", args: [paymentRef] });
+      if (privUsedNow) throw new GateError("ALREADY_TALLIED", "This transaction has already been counted.", 409);
       const tx = await ctx.walletClient.writeContract({
         address: ctx.privatePolicy, abi: policyAbi, functionName: "submitPrivateTally",
         args: [getAddress(agent), commitment, nullifier, paymentRef, amount, rating, pairs.map((p) => p.sig)],

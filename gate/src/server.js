@@ -28,6 +28,7 @@ const receiptsAbi = [
   { type: "function", name: "receipts", stateMutability: "view", inputs: [{ name: "a", type: "address" }], outputs: [{ type: "uint256" }] },
   { type: "function", name: "payers", stateMutability: "view", inputs: [{ name: "a", type: "address" }], outputs: [{ type: "uint256" }] },
   { type: "function", name: "bond", stateMutability: "view", inputs: [{ name: "a", type: "address" }], outputs: [{ type: "uint256" }] },
+  { type: "function", name: "minBond", stateMutability: "view", inputs: [], outputs: [{ type: "uint256" }] },
 ];
 
 // Step 9 dispute flow — proposals live on the Policy contract(s), not on
@@ -102,9 +103,10 @@ function proposalRow(ctx, policy, id, p) {
 /** One marketplace row: contract reads + manipulation flags + manifest identity.
  *  Shared by GET /agents (the index) and GET /agents/<addr> (the lookup). */
 async function agentRow(ctx, agent, mine) {
-  const read = (fn) => ctx.publicClient.readContract({ address: ctx.tgentic, abi: receiptsAbi, functionName: fn, args: [agent] });
-  const [score, reputation, receipts, payers, bond, priv] = await Promise.all([
-    ...["score", "reputation", "receipts", "payers", "bond"].map(read),
+  const read = (fn, args = [agent]) => ctx.publicClient.readContract({ address: ctx.tgentic, abi: receiptsAbi, functionName: fn, args });
+  const [score, reputation, receipts, payers, bond, minBond, priv] = await Promise.all([
+    ...["score", "reputation", "receipts", "payers", "bond"].map((fn) => read(fn)),
+    read("minBond", []),
     privateCounts(ctx, agent),
   ]);
   const risk = computeFlags(mine, agent);
@@ -129,7 +131,7 @@ async function agentRow(ctx, agent, mine) {
     agent: getAddress(agent),
     score: score.toString(), reputation: reputation.toString(),
     receipts: receipts.toString(), payers: payers.toString(), bond: bond.toString(),
-    counted: score > 0n, flagged: risk.flagged, flags: risk.flags,
+    counted: bond >= minBond, flagged: risk.flagged, flags: risk.flags,
     ...(priv ? { private: priv } : {}),
     ...(external ? { external } : {}),
     ...(manifest ? { name: manifest.name, manifestVerified: true } : {}),
@@ -351,7 +353,7 @@ export function createServer(ctx, { allowedOrigin = "*", webDist = "", ratePerMi
         const limit = Math.min(Math.max(parseInt(q.get("limit") ?? "50", 10) || 50, 1), 100);
         const agents = rows
           .filter((r) => BigInt(r.score) >= minScore && BigInt(r.receipts) >= minReceipts && (flagged === null || r.flagged === flagged))
-          .sort((a, b) => (BigInt(b[sort]) > BigInt(a[sort]) ? 1 : -1))
+          .sort((a, b) => (BigInt(b[sort]) > BigInt(a[sort]) ? 1 : BigInt(b[sort]) < BigInt(a[sort]) ? -1 : 0))
           .slice(0, limit);
         return send(200, { agents, total: rows.length, source: ctx.tgentic });
       } catch (e) {
@@ -560,23 +562,46 @@ export function createServer(ctx, { allowedOrigin = "*", webDist = "", ratePerMi
         return serveStatic(webDist, "/events", res);
       if (!req.headers.accept?.includes("text/event-stream"))
         return send(200, { name: "tgentic-events", hint: "GET with Accept: text/event-stream — live Tallied events, recent few replayed on connect." });
+      const ip = clientIp(req);
+      if (!allow(`${ip}:events`, ratePerMinute)) return send(429, { error: "RATE_LIMITED", message: "Too many requests this minute." });
       tailer ??= makeTailer(ctx);
-      if (tailer.full()) return send(503, { error: "BUSY", message: "Too many open streams — retry shortly." });
-      res.writeHead(200, {
-        ...SECURITY_HEADERS,
-        "content-type": "text/event-stream",
-        "cache-control": "no-cache",
-        "x-accel-buffering": "no", // proxies buffer SSE by default — don't let them
-        "access-control-allow-origin": "*",
-      });
-      res.write(": tgentic-events\n\n");
+      const ipCount = sseByIp.get(ip) ?? 0;
+      if (tailer.full() || ipCount >= maxSsePerIp) return send(503, { error: "BUSY", message: "Too many open streams — retry shortly." });
+      sseByIp.set(ip, ipCount + 1);
+      let closed = false;
+      let ka = null;
       const write = (ev) => { try { res.write(`event: tally\ndata: ${JSON.stringify(ev)}\n\n`); } catch { /* socket already gone */ } };
-      const replay = await tailer.subscribe(write);
-      for (const ev of replay) write(ev);
-      const ka = setInterval(() => { try { res.write(": ka\n\n"); } catch { /* gone */ } }, 15_000);
-      const done = () => { clearInterval(ka); tailer.unsubscribe(write); };
+      const done = () => {
+        if (closed) return;
+        closed = true;
+        if (ka) clearInterval(ka);
+        tailer.unsubscribe(write);
+        const cur = (sseByIp.get(ip) ?? 1) - 1;
+        if (cur <= 0) sseByIp.delete(ip);
+        else sseByIp.set(ip, cur);
+      };
+      // Register close/error handlers BEFORE awaiting warm() so a client that
+      // aborts mid-warm never leaks a subscriber slot or keepalive timer.
       req.on("close", done);
       res.on("close", done);
+      res.on("error", done);
+      try {
+        res.writeHead(200, {
+          ...SECURITY_HEADERS,
+          "content-type": "text/event-stream",
+          "cache-control": "no-cache",
+          "x-accel-buffering": "no", // proxies buffer SSE by default — don't let them
+          "access-control-allow-origin": "*",
+        });
+        res.write(": tgentic-events\n\n");
+      } catch {
+        done();
+        return;
+      }
+      const replay = await tailer.subscribe(write);
+      if (closed || res.destroyed || res.writableEnded) { done(); return; }
+      for (const ev of replay) write(ev);
+      ka = setInterval(() => { try { res.write(": ka\n\n"); } catch { /* gone */ } }, 15_000);
       return;
     }
 

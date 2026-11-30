@@ -230,19 +230,23 @@ export async function loadManifestStore(dir) {
       let m;
       try { m = JSON.parse(fs.readFileSync(path.join(dir, f), "utf8")); }
       catch { rejected.push({ file: f, errors: ["invalid JSON"] }); continue; }
-      const v = await verifyManifest(m);
-      if (!v.ok) { rejected.push({ file: f, errors: v.errors }); continue; }
+      // Validate shape first; cryptographic chain verification (including
+      // delegated-key rotations anchored to v1) runs in resolveManifests below.
+      const shapeErrors = validateManifest(m);
+      if (shapeErrors.length) { rejected.push({ file: f, errors: shapeErrors }); continue; }
       const agent = m.agent.toLowerCase();
       if (!versions.has(agent)) versions.set(agent, []);
-      versions.get(agent).push(m);
+      versions.get(agent).push({ file: f, manifest: m });
     }
   }
-  for (const [agent, list] of versions) {
-    const { current } = await resolveManifests(list);
+  for (const [agent, entries] of versions) {
+    const { current, errors } = await resolveManifests(entries.map((e) => e.manifest));
+    if (errors.length) rejected.push({ agent, errors });
     if (current) {
       byAgent.set(agent, current);
       if (current.agentId !== undefined) byAgentId.set(current.agentId, current);
     }
+    versions.set(agent, entries.map((e) => e.manifest));
   }
   return { byAgent, byAgentId, versions, rejected };
 }

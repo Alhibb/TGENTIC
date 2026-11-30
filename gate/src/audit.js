@@ -19,6 +19,7 @@ const receiptsAbi = [
   { type: "function", name: "receipts", stateMutability: "view", inputs: [{ name: "a", type: "address" }], outputs: [{ type: "uint256" }] },
   { type: "function", name: "payers", stateMutability: "view", inputs: [{ name: "a", type: "address" }], outputs: [{ type: "uint256" }] },
   { type: "function", name: "bond", stateMutability: "view", inputs: [{ name: "a", type: "address" }], outputs: [{ type: "uint256" }] },
+  { type: "function", name: "minBond", stateMutability: "view", inputs: [], outputs: [{ type: "uint256" }] },
 ];
 
 const b64 = (s) => Buffer.from(s, "utf8").toString("base64");
@@ -41,11 +42,16 @@ export function priceForScore(score, counted, base) {
   return { amount: b, discountBps: 0, tier: "standard" };
 }
 
-/** The price a specific buyer pays — reads their counted score on chain. */
+/** The price a specific buyer pays — reads their counted score on chain (composed with private layer when configured). */
 export async function auditPrice(ctx, buyer) {
   const base = BigInt(ctx.audit.amount);
   if (!buyer) return { amount: base, discountBps: 0, tier: "standard", score: "0", counted: false };
-  const score = await ctx.publicClient.readContract({ address: ctx.tgentic, abi: receiptsAbi, functionName: "score", args: [getAddress(buyer.toLowerCase())] });
+  const addr = getAddress(buyer.toLowerCase());
+  const [pubScore, priv] = await Promise.all([
+    ctx.publicClient.readContract({ address: ctx.tgentic, abi: receiptsAbi, functionName: "score", args: [addr] }),
+    privateCounts(ctx, addr),
+  ]);
+  const score = priv ? BigInt(priv.scoreTotal) : pubScore;
   const counted = score > 0n;
   return { ...priceForScore(score, counted, base), score: score.toString(), counted };
 }
@@ -86,10 +92,11 @@ const summarize = ({ receipts, payers, counted, flagged, flags, manifest, priv }
 /** Independent read of the subject's record, signed by the auditor key. */
 export async function buildAuditReport(ctx, agent) {
   const subject = getAddress(agent.toLowerCase());
-  const read = (fn) => ctx.publicClient.readContract({ address: ctx.tgentic, abi: receiptsAbi, functionName: fn, args: [subject] });
-  const [score, bond, receipts, payers, reputation, risk, priv] = await Promise.all(
-    ["score", "bond", "receipts", "payers", "reputation"].map(read)
+  const read = (fn, args = [subject]) => ctx.publicClient.readContract({ address: ctx.tgentic, abi: receiptsAbi, functionName: fn, args });
+  const [score, bond, receipts, payers, reputation, minBond, risk, priv] = await Promise.all(
+    ["score", "bond", "receipts", "payers", "reputation"].map((fn) => read(fn))
       .concat([
+        read("minBond", []),
         assessAgent(ctx.publicClient, { address: ctx.tgentic, agent: subject, fromBlock: ctx.detectFromBlock }),
         privateCounts(ctx, subject),
       ]),
@@ -99,7 +106,7 @@ export async function buildAuditReport(ctx, agent) {
     name: m.name, version: m.version, agentId: m.agentId ?? null,
     demo: m.demo === true, manifestHash: manifestHash(m), verified: true,
   } : null;
-  const counted = score > 0n;
+  const counted = bond >= minBond;
   const a = ctx.audit;
   const report = {
     type: REPORT_TYPE,
